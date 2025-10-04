@@ -69,6 +69,15 @@ def start_parser_motherboard_support_page(motherboard_overview):
     if "http" not in motherboard_overview.text:
         print("start_parser_motherboard_support_page: is bad link", motherboard_overview.text)
         return
+    if "rog-maximus-z690-apex-model" in motherboard_overview.text:
+        print("it's apex and it's motherboard doesn't have support page")
+        return
+    if "rog-rampage-vi-extreme-encore-model" in motherboard_overview.text:
+        print("it's encore and it's motherboard doesn't have support page")
+        return
+    if "rog-strix-x299-e-gaming-ii-model" in motherboard_overview.text:
+        print("it's ii and it's motherboard doesn't have support page")
+        return
     
     print("start_parser_motherboard_support_page: ", motherboard_overview.text)
     
@@ -101,6 +110,10 @@ def parse_motherboard_support_page_rog(motherboard_overview):
     menu_elements = driver.find_elements(By.CSS_SELECTOR, '[class^="Tabs__tabs"] ul[role="tablist"] li')
     if len(menu_elements) == 0:
         tab_title_element = driver.find_element(By.CSS_SELECTOR, 'h2[class^="ProductSupportContent__tabTitle__"]')
+        if tab_title_element is None:
+            print("tab_title_element is None")
+            driver.quit()
+            exit(1)
         print("tab_title_element: ", tab_title_element.text.lower())
         
         selector_table_header = '[class^="ProductSupportRightArea__"] table thead tr th'
@@ -225,9 +238,13 @@ def parse_motherboard_support_page_rog(motherboard_overview):
                         element_rows = driver.find_elements(By.CSS_SELECTOR, selector_rows)
                         for i in range(len(element_rows)):
                             element_row = element_rows[i]
-                            release_date = element_row.find_element(By.CSS_SELECTOR, '[class^="ProductSupportVersionFile__releaseDate"]').text
-                            file_title = element_row.find_element(By.CSS_SELECTOR, '[class^="ProductSupportVersionFile__boxContentTitle"]').text
-                            file_url = element_row.find_element(By.CSS_SELECTOR, '[class^="ProductSupportVersionFile__boxRight"] a').get_attribute("href")
+                            try:
+                                release_date = element_row.find_element(By.CSS_SELECTOR, '[class^="ProductSupportVersionFile__releaseDate"]').text
+                                file_title = element_row.find_element(By.CSS_SELECTOR, '[class^="ProductSupportVersionFile__boxContentTitle"]').text
+                                file_url = element_row.find_element(By.CSS_SELECTOR, '[class^="ProductSupportVersionFile__boxRight"] a').get_attribute("href")
+                            except Exception as e:
+                                print(f"Error extracting version file info: {e}")
+                                continue
                             data_cells = {}
                             data_cells["Release Date"] = release_date
                             data_cells["File Title"] = file_title

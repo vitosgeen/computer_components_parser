@@ -66,8 +66,17 @@ def start_parser_motherboard_techspec_page(motherboard_overview):
     #     return
     
     # create swebdriver
-    driver = utils.swebdriver.create_driver_unvisible()
-    driver.get(motherboard_overview.text)
+    max_retries = 3
+    for attempt in range(max_retries):
+        try:
+            driver = utils.swebdriver.create_driver_unvisible()
+            driver.get(motherboard_overview.text)
+            break
+        except Exception as e:
+            print(f"Error loading page (attempt {attempt + 1}): {e}")
+            sleep(2)
+            if attempt == max_retries - 1:
+                return
     # get content
     content = driver.page_source
 

@@ -24,6 +24,9 @@ def start_parser_motherboard_pages(mbir):
         #     continue
         # remove this line in production
         # start parse asus motherboard page
+        if motherboard_item.link == "https://www.asrock.com/mb/AMD/X870E Taichi OCF/index.asp":
+            continue
+        
         motherboard_overviews = start_parser_motherboard_page(motherboard_item)
         if motherboard_overviews is None:
             continue
@@ -56,6 +59,19 @@ def start_parser_motherboard_page(motherboard_item):
     if content is None:
         return
     
+    if "Server Error" in content:
+        print("Server Error")
+        return
+    else:
+        print("Page loaded successfully")
+
+    if "404 Not Found" in content:
+        print("404 Not Found")
+        return
+    else:
+        print("Page loaded successfully")
+    
+
     # parse content from overview page find type link_overview, link_technical_spec, link_support
     motherboard_overviews += parse_motherboard_overview_links(driver, motherboard_item)
     if len(motherboard_overviews) == 0:

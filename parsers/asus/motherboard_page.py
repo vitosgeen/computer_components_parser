@@ -58,6 +58,7 @@ def parse_motherboard_overview_links(content, motherboard_item):
     links_selectors = [
         "ul.mainTab li a[href]",
         "ul.tabList li a",
+        ".asusOfficialProductMenu .mainTab li a[href]",
     ]
     soup = BeautifulSoup(content, "html.parser")
     motherboard_overview = []
@@ -167,6 +168,7 @@ def parse_motherboard_description(content, motherboard_item):
         "div[role=main] section#kv .text h6",
         "div#sectionOverview .msect div.text div.descr:nth-of-type(1) p:not([class=\"point\"])",
         "div[role=main] section#sectionOverview > span > div:nth-of-type(1) > div:nth-of-type(1) p",
+        ".maintitle .info.text-left",
         # "meta[name=description]"
     ]
     soup = BeautifulSoup(content, "html.parser")

@@ -6,6 +6,7 @@ from models.motherboard_overview import MotherboardOverview
 from models.motherboard_techspec import MotherboardTechSpec
 import utils
 import utils.download
+import utils.utils
 
 def start_parser_motherboard_techspec(mbir, mbor):
     # get all asus motherboard items from db
@@ -21,12 +22,13 @@ def start_parser_motherboard_techspec(mbir, mbor):
         for motherboard_overview in motherboard_overviews:
             # it's for speed up parsing and testing and debugging and development only.
             # remove this line in production
-            if motherboard_overview.text == "https://www.asrock.com/mb/Intel/Z890%20Taichi%20AQUA/Specification.asp#Specification":
-                it_was = True
-            if not it_was:
-                continue
+            # if motherboard_overview.text == "https://www.asrock.com/mb/Intel/Z890%20Taichi%20AQUA/Specification.asp#Specification":
+            #     it_was = True
+            # if not it_was:
+            #     continue
             # remove this line in production
             # start parse asus motherboard techspec page
+            print("Parsing techspec page: ", motherboard_overview.text, " for motherboard: ", motherboard_item.id)
             motherboard_techspecs = start_parser_motherboard_techspec_page(motherboard_overview)
             if motherboard_techspecs is None:
                 continue
@@ -58,7 +60,10 @@ def start_parser_motherboard_techspec_page(motherboard_overview):
         return
 
     # parse content from overview page find type link_overview, link_technical_spec, link_support
-    motherboard_techspecs += parse_motherboard_techspec_page(content, motherboard_overview)
+    motherboard_techspecs_ = parse_motherboard_techspec_page(content, motherboard_overview)
+    if motherboard_techspecs_ is None:
+        return None
+    motherboard_techspecs += motherboard_techspecs_
 
     return motherboard_techspecs
 
@@ -73,10 +78,8 @@ def parse_motherboard_techspec_page(content, motherboard_overview):
     if len(motherboard_techspecs_rows) == 0:
         print("Error: asus motherboard techspec rows not found")
         print("motherboard_techspecs_rows: ", motherboard_techspecs_rows)
-        exit()
-    motherboard_techspecs += motherboard_techspecs_rows
-    
-    print(motherboard_techspecs)
+        return None
+    motherboard_techspecs += motherboard_techspecs_rows 
     return motherboard_techspecs
 
 def parse_motherboard_techspec_rows(content, motherboard_overview):
@@ -93,6 +96,7 @@ def parse_motherboard_techspec_rows(content, motherboard_overview):
             print("Error: asus motherboard techspec rows not found (selector: %s)" % selector)
             # exit()
             continue
+        print(f"Found {len(items)} items for selector: {selector}")
         if index == 0:
             return parse_motherboard_techspec_rows_1(items, motherboard_overview)
         elif index == 1:
@@ -136,6 +140,7 @@ def parse_motherboard_techspec_rows_3(items, motherboard_overview):
 
 
 def parse_motherboard_techspec_rows_1(items, motherboard_overview):
+    print("parse_motherboard_techspec_rows_1")
     motherboard_techspecs = []
     for item in items:
         img = item.select_one('img')
@@ -181,6 +186,33 @@ def parse_motherboard_techspec_rows_1(items, motherboard_overview):
                     updated_at=None
                 )
                 motherboard_techspecs.append(motherboard_techspec)
+                # define cpu_socket type
+                socket = utils.utils.search_known_socket(value)
+                print(f"CPU Socket: {socket}")
+                if socket is not None:
+                    motherboard_techspec_socket = MotherboardTechSpec(
+                        id=None,
+                        mb_item_id=motherboard_overview.mb_item_id,
+                        type=MotherboardTechSpec.TYPE_CPU_SOCKET,
+                        text=socket,
+                        updated_at=None
+                    )
+                    print(f"CPU Socket Spec: {motherboard_techspec_socket.text}")
+                    motherboard_techspecs.append(motherboard_techspec_socket)
+        elif "chipset" in name.lower():
+            value = item.select_one('div.rowTableItemViewBox')
+            if value is None:
+                continue
+            value = value.text
+            print(f"Chipset: {value}")
+            motherboard_techspec = MotherboardTechSpec(
+                id=None,
+                mb_item_id=motherboard_overview.mb_item_id,
+                type=MotherboardTechSpec.TYPE_CHIPSET,
+                text=value,
+                updated_at=None
+            )
+            motherboard_techspecs.append(motherboard_techspec)
         elif "memory" in name.lower():
             value_html = item.select_one('div.rowTableItemViewBox')
             # value_html to string
@@ -423,14 +455,14 @@ def parse_motherboard_techspec_name(content, motherboard_overview):
             # exit()
             continue
         name = name.text
-        motherboard_techspec = MotherboardTechSpec(
+        return MotherboardTechSpec(
             id=None,
             mb_item_id=motherboard_overview.mb_item_id,
             type=MotherboardTechSpec.TYPE_NAME,
             text=name,
             updated_at=None
         )
-    return motherboard_techspec
+    return None
 
 def parse_motherboard_techspec_type_image_2(item, motherboard_overview):
     img = item.select_one('img')
