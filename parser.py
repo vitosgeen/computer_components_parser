@@ -9,6 +9,7 @@ import parsers.asrock.motherboard_page
 import parsers.asrock.motherboard_support
 import parsers.asrock.motherboard_techspec
 import parsers.asus
+import parsers.asus.motherboard_filter
 import parsers.asus.motherboard_list
 import parsers.asus.motherboard_page
 import parsers.asus.motherboard_support
@@ -35,6 +36,7 @@ import parsers.msi.motherboard_page
 import parsers.msi.motherboard_support
 import parsers.msi.motherboard_techspec
 import repository
+import repository.motherboard_filter_repository
 import repository.motherboard_item_repository
 import models.manufacturer
 import repository.motherboard_overview_repository
@@ -43,6 +45,8 @@ import repository.motherboard_techspec_repository
 
 
 def start_parser(manufacture, db):
+    # motherboard filter repository
+    mbfr = repository.motherboard_filter_repository.MotherboardFilterRepository(db)
     # motherboard item repository 
     mbir = repository.motherboard_item_repository.MotherboardItemRepository(db)
     # motherboard overview repository
@@ -53,15 +57,19 @@ def start_parser(manufacture, db):
     mbsr = repository.motherboard_support_repository.MotherboardSupportRepository(db)
     # start parser based on manufacture type with switch case
     if manufacture.lower() == models.manufacturer.Manufacturer().ASUS.lower():
-        # start asus parser for motherboards list
-        motherboards = parsers.asus.motherboard_list.start_parser_moterboard_list()
-        add_motherboards(motherboards, mbir)
-        # start asus parser for motherboards overview pages 
-        motherboards_overviews = parsers.asus.motherboard_page.start_parser_motherboard_pages(mbir)
-        add_motherboards_overviews(motherboards_overviews, mbor)
-        # start asus parser for motherboards techspec pages 
-        motherboards_techspecs = parsers.asus.motherboard_techspec.start_parser_motherboard_techspec(mbir, mbor)
-        add_motherboards_techspecs(motherboards_techspecs, mbtr)
+        # # start asus parser for motherboards filter list
+        # motherboards_filter = parsers.asus.motherboard_filter.start_parser_moterboard_filter_list()
+        # add_motherboards_filters(motherboards_filter, mbfr)
+        # # start asus parser for motherboards list
+        # motherboards = parsers.asus.motherboard_list.start_parser_moterboard_list()
+        # add_motherboards(motherboards, mbir)
+        # # start asus parser for motherboards overview pages 
+        # motherboards_overviews = parsers.asus.motherboard_page.start_parser_motherboard_pages(mbir)
+        # add_motherboards_overviews(motherboards_overviews, mbor)
+        # # start asus parser for motherboards techspec pages 
+        # motherboards_techspecs = parsers.asus.motherboard_techspec.start_parser_motherboard_techspec(mbir, mbor)
+        # print(f"Found {len(motherboards_techspecs)} motherboard techspecs")
+        # add_motherboards_techspecs(motherboards_techspecs, mbtr)
         # start asus parser for motherboards support pages
         motherboards_support = parsers.asus.motherboard_support.start_parser_motherboard_support(mbir, mbor, mbtr, mbsr)
         add_motherboards_support(motherboards_support, mbsr)
@@ -132,6 +140,15 @@ def start_parser(manufacture, db):
         print('Error: manufacture (' + manufacture + ') is not implemented')
         sys.exit(1)
 
+
+def add_motherboards_filters(motherboards_filters, mbfr):
+    for motherboard_filter in motherboards_filters:
+        # check if motherboard filter exists in db by name
+        motherboard_filter_loaded = mbfr.getByValueAndType(motherboard_filter.value, motherboard_filter.type)
+        if motherboard_filter_loaded is None:
+            mbfr.add(motherboard_filter)
+        else:
+            print('add_motherboards_filters: ' + motherboard_filter.name + ' exists')
 
 def add_motherboards(motherboards, mbir):
     for motherboard in motherboards:

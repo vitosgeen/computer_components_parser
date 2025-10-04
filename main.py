@@ -37,7 +37,7 @@ def cli_mode(db):
         print('Error: manufacture (' + manufacture + ') is not valid')
         sys.exit(1)
 
-    parser.parse_manufacture(manufacture, db)
+    parser.start_parser(manufacture, db)
 
 if __name__ == '__main__':
     # init sqlite3 
