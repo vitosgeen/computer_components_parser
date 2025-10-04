@@ -15,6 +15,14 @@ class SQLite3:
     # install tables
     def install(self):
         self.cursor.execute('''
+            CREATE TABLE IF NOT EXISTS motherboard_filters (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT,
+                type TEXT,
+                value TEXT
+            )
+            ''')
+        self.cursor.execute('''
             CREATE TABLE IF NOT EXISTS motherboard_items (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 orig_id text,
@@ -56,3 +64,21 @@ class SQLite3:
     # close connection
     def close(self):
         self.conn.close()
+
+    # uninstall tables
+    def uninstall(self):
+        self.cursor.execute('DROP TABLE IF EXISTS motherboard_filters')
+        self.cursor.execute('DROP TABLE IF EXISTS motherboard_items')
+        self.cursor.execute('DROP TABLE IF EXISTS motherboard_overviews')
+        self.cursor.execute('DROP TABLE IF EXISTS motherboard_techspecs')
+        self.cursor.execute('DROP TABLE IF EXISTS motherboard_supports')
+        self.conn.commit()
+    
+    # clear all tables
+    def clear(self):
+        self.cursor.execute('DELETE FROM motherboard_filters')
+        self.cursor.execute('DELETE FROM motherboard_items')
+        self.cursor.execute('DELETE FROM motherboard_overviews')
+        self.cursor.execute('DELETE FROM motherboard_techspecs')
+        self.cursor.execute('DELETE FROM motherboard_supports')
+        self.conn.commit()
