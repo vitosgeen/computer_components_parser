@@ -16,7 +16,8 @@ def start_parser_moterboard_list():
         page += 1
 
         # download content
-        content = utils.download.download_file_by_selenium_unvisible(url)
+        # the API answer is JSON that Chrome shows inside <pre>; anything else is a block or an error page
+        content = utils.download.download_file_by_selenium_unvisible(url, is_valid=lambda c: isinstance(utils.download.parse_json_from_content(c), dict))
         if content is None:
             break
 
@@ -35,12 +36,12 @@ def parse_content(content):
     tree = html.fromstring(content)
     text = tree.xpath('//pre/text()')
     if len(text) == 0:
-        return None
+        return []
     json_content = json.loads(text[0])
     motherboards_items = []
     
-    items = json_content["result"]["getProductList"]
-    if len(items) == 0 or items is None:
+    items = (json_content.get("result") or {}).get("getProductList")
+    if not items:
         return motherboards_items
     
     for item in items:

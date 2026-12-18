@@ -3,7 +3,7 @@ activate-venv:
 	@echo "Activating virtual environment"
 	source venv/bin/activate
 
-# parser manufacture
+# parser manufacture, example: make run ARGS=asus
 run: 
 	@echo "Running the parser"
 	python main.py -m ${ARGS}
@@ -22,6 +22,10 @@ run-all:
 
 run-api:
 	python api/main.py
+
+# rebuild cpus / memories / storage_devices and their links from the stored support lists (no crawling)
+build-entities:
+	python build_entities.py
 
 # script to clear Python cache
 clear-pycache:

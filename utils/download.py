@@ -68,16 +68,21 @@ def download_file_by_selenium(url):
     return read_file(f'./downloads/{hash}')
 
 
-def download_file_by_selenium_unvisible(url):
+def download_file_by_selenium_unvisible(url, is_valid=None):
+    # is_valid: optional function(content) -> bool; an invalid page (block, captcha, error) is not cached
 
     # get hash of url
     hash = hashlib.md5(url.encode()).hexdigest()
     sleep_delay = random.randint(3,7)
     print('url:', url)
     print('hash file:', hash)
-    # check if file exists
+    # check if file exists; drop a cached page that fails validation (cached by an older version)
     if os.path.exists(f'./downloads/{hash}'):
-        return read_file(f'./downloads/{hash}')
+        cached = read_file(f'./downloads/{hash}')
+        if is_valid is None or (cached is not None and is_valid(cached)):
+            return cached
+        print(f'download_file_by_selenium_unvisible: cached page is invalid, downloading again: {url}')
+        os.remove(f'./downloads/{hash}')
 
     # create dir
     create_dir()
@@ -139,7 +144,11 @@ def download_file_by_selenium_unvisible(url):
     except Exception as e:
         print(e)
         return None
-    
+
+    if is_valid is not None and not is_valid(content):
+        print(f'download_file_by_selenium_unvisible: unexpected page, not cached: {url}')
+        return None
+
     # save file
     try:
         with open(f'./downloads/{hash}', 'w') as file:
@@ -176,22 +185,39 @@ def download_file(url, type='get', data_post=None, headers=None, sleep_time=0, v
         time.sleep(sleep_time)
 
     # download file with a few attempts
-    attempt = 0
-    while attempt < 3:
+    response = None
+    for attempt in range(3):
         try:
             if type == 'get':
-                response = requests.get(url, headers=headers, verify=verify)
+                response = requests.get(url, headers=headers, verify=verify, timeout=60)
             elif type == 'post':
-                response = requests.post(url, data=data_post, headers=headers, verify=verify)
+                response = requests.post(url, data=data_post, headers=headers, verify=verify, timeout=60)
             else:
                 return None
-            break
         except Exception as e:
             print(e)
-            attempt += 1
+            response = None
             time.sleep(5)
             continue
-    
+
+        # retry only on rate limiting and server errors
+        if response.status_code == 429 or response.status_code >= 500:
+            print(f'download_file: HTTP {response.status_code}, retrying: {url}')
+            time.sleep(5 * (attempt + 1))
+            continue
+        break
+
+    # never cache a failed or empty response, otherwise later runs would reuse it
+    if response is None:
+        print(f'download_file: no response: {url}')
+        return None
+    if not response.ok:
+        print(f'download_file: HTTP {response.status_code}, not cached: {url}')
+        return None
+    if len(response.content) == 0:
+        print(f'download_file: empty response, not cached: {url}')
+        return None
+
     # save file
     try:
         with open(f'./downloads/{hash}', 'wb') as file:
@@ -201,6 +227,17 @@ def download_file(url, type='get', data_post=None, headers=None, sleep_time=0, v
         return None
 
     return read_file(f'./downloads/{hash}')
+
+def delete_cached_file(url, type='get', data_post=None):
+    # same key as download_file uses
+    hash = hashlib.md5(url.encode()).hexdigest()
+    if type == 'post':
+        hash = hashlib.md5((url + str(data_post)).encode()).hexdigest()
+    try:
+        if os.path.exists(f'./downloads/{hash}'):
+            os.remove(f'./downloads/{hash}')
+    except Exception as e:
+        print(e)
 
 def create_dir():
     try:

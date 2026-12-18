@@ -26,6 +26,9 @@ def start_parser_moterboard_list():
 
     # download start_url
     content = utils.download.download_file(start_url, verify=False)
+    if content is None:
+        print("Failed to download Biostar start page")
+        return motherboards_items
     categories = parse_category(content)
 
     for category in categories:
@@ -39,15 +42,18 @@ def start_parser_moterboard_list():
             "product_group": '["'+category['group']+'"]',
         }
         content = utils.download.download_file(category_url, type="post", data_post=data, sleep_time=rand_sleep, verify=False)
+        # one failed or empty category must not stop the other categories
         if content is None:
-            break
+            print(f"Failed to download Category: {category['name']}")
+            continue
 
         print(f"End scrape Category: {category['name']}" + "url: " + start_url)
 
         # parse content
         tmp_motherboards_items = parse_content(content)
         if len(tmp_motherboards_items) == 0:
-            break
+            print(f"No motherboards in Category: {category['name']}")
+            continue
 
         # add to motherboards_items
         motherboards_items += tmp_motherboards_items        

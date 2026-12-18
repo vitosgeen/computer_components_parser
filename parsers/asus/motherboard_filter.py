@@ -78,7 +78,7 @@ def parse_content(content):
 
                     # sub container
                     sub_container = value.select_one("div[class*=\"SeriesFilter__subListContainer__\"]")
-                    print("Sub container found for value: %s" % value.text)
+                    # print("Sub container found for value: %s" % value.text)
                     if sub_container is not None:
                         sub_items = sub_container.select("div[class*=\"SeriesFilter__listContent__\"] label")
                         for sub_item in sub_items:
@@ -97,7 +97,7 @@ def parse_content(content):
                                 value=sub_item_text,
                             )
                             motherboards_filters.append(sub_motherboard_filter)
-                    else:
-                        print("No sub container found for value: %s" % value_text)
+                    # else:
+                    #     print("No sub container found for value: %s" % value_text)
 
     return motherboards_filters

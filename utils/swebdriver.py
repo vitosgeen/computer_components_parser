@@ -11,6 +11,9 @@ def create_driver():
     chrome_options.add_argument('--disable-gpu')
     chrome_options.add_argument('--disable-extensions')
     chrome_options.add_argument("--headless")
+    chrome_options.add_argument("--disk-cache-size=0")
+    # add measure of monitor size to avoid detection
+    chrome_options.add_argument("window-size=1920,1080")
 
     # add option current user data dir
     chrome_options.add_argument('--disable-blink-features=AutomationControlled')
@@ -102,3 +105,12 @@ def create_driver_unvisible():
 
 def close_driver(driver):
     driver.quit()
+
+def wait_for_element(driver, by, selector, timeout=10):
+    try:
+        element = WebDriverWait(driver, timeout).until(
+            EC.presence_of_element_located((by, selector))
+        )
+        return element
+    except:
+        return None

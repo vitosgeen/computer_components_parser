@@ -1,5 +1,5 @@
 class MotherboardItem:
-    def __init__(self, id, orig_id, title, price, link, description, category, manufacturer):
+    def __init__(self, id, orig_id, title, price, link, description, category, manufacturer, created_at=None, updated_at=None, last_seen_at=None):
         self.id = id
         self.orig_id = orig_id
         self.title = title
@@ -8,6 +8,9 @@ class MotherboardItem:
         self.description = description
         self.category = category
         self.manufacturer = manufacturer
+        self.created_at = created_at
+        self.updated_at = updated_at
+        self.last_seen_at = last_seen_at
 
     @classmethod
     def from_dict(self, data):
@@ -19,7 +22,10 @@ class MotherboardItem:
             link=data["link"],
             description=data["description"],
             category=data["category"],
-            manufacturer=data["manufacturer"]
+            manufacturer=data["manufacturer"],
+            created_at=data.get("created_at"),
+            updated_at=data.get("updated_at"),
+            last_seen_at=data.get("last_seen_at")
         )
     
     def to_dict(self):
@@ -31,5 +37,8 @@ class MotherboardItem:
             "link": self.link,
             "description": self.description,
             "category": self.category,
-            "manufacturer": self.manufacturer
+            "manufacturer": self.manufacturer,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "last_seen_at": self.last_seen_at
         }

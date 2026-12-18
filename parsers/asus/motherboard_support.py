@@ -13,6 +13,7 @@ import utils
 import utils.cache
 import utils.download
 import utils.swebdriver
+import parsers.asus.motherboard_support_api
 
 # const prefix for cache key
 CACHE_PREFIX = "support_motherboard_item_"
@@ -38,7 +39,8 @@ def start_parser_motherboard_support(mbir, mbor, mbtr, mbsr):
         # check if cache exists
         json_cache = utils.cache.get_json_cache(key_motherboard_support)
         if json_cache is not None:
-            print("cache exists: ", key_motherboard_support)
+            # the board is done, but older runs (Chrome parsing) may have missed some lists; fill only those
+            fill_missing_support_types(motherboard_item, mbor, mbsr)
             continue
         
         # get motherboard_overview by mb_item_id and type link_support
@@ -47,8 +49,11 @@ def start_parser_motherboard_support(mbir, mbor, mbtr, mbsr):
             continue
 
         for motherboard_overview in motherboard_overviews:
-            # start parse asus motherboard techspec page
-            motherboard_support = start_parser_motherboard_support_page(motherboard_overview)
+            # the JSON API first; clicking through the page in Chrome only when it gives nothing
+            motherboard_support, complete = parsers.asus.motherboard_support_api.get_motherboard_supports(motherboard_item, motherboard_overview.text)
+            if len(motherboard_support) == 0 and not complete:
+                motherboard_support = start_parser_motherboard_support_page(motherboard_overview)
+                complete = motherboard_support is not None and len(motherboard_support) > 0
             
             if motherboard_support is None:
                 continue
@@ -57,9 +62,33 @@ def start_parser_motherboard_support(mbir, mbor, mbtr, mbsr):
                 motherboard_support_result.append(motherboard_support_row)
 
             mbsr.add_motherboards_support(motherboard_support)
-            # set json cache
-            utils.cache.set_json_cache(key_motherboard_support, motherboard_support)
+            # mark the board as done only when every list was read; otherwise the next run tries again
+            if complete:
+                utils.cache.set_json_cache(key_motherboard_support, motherboard_support)
     return motherboard_support_result
+
+# types the API was already asked for, per board, so a list ASUS does not publish is not requested on every run
+CACHE_PREFIX_API_CHECKED = "support_api_checked_motherboard_item_"
+
+def fill_missing_support_types(motherboard_item, mbor, mbsr):
+    all_types = parsers.asus.motherboard_support_api.ALL_TYPES
+    stored = {row['type'] for row in mbsr.db.cursor.execute(
+        'SELECT DISTINCT type FROM motherboard_supports WHERE mb_item_id = ?', (motherboard_item.id,)).fetchall()}
+    key_checked = CACHE_PREFIX_API_CHECKED + str(motherboard_item.id)
+    checked = utils.cache.get_json_cache(key_checked) or []
+    missing = [t for t in all_types if t not in stored and t not in checked]
+    if not missing:
+        return
+
+    for motherboard_overview in mbor.getOverviewsByMbItemIdType(motherboard_item.id, MotherboardOverview.TYPE_LINK_SUPPORT):
+        print("fill_missing_support_types: %s %s" % (missing, motherboard_overview.text))
+        motherboard_support, complete = parsers.asus.motherboard_support_api.get_motherboard_supports(
+            motherboard_item, motherboard_overview.text, types=missing)
+        mbsr.add_motherboards_support(motherboard_support)
+        # remember the types only when every one was read (an empty list is an answer too)
+        if complete:
+            utils.cache.set_json_cache(key_checked, checked + missing)
+        break
 
 def start_parser_motherboard_support_page(motherboard_overview):
     if motherboard_overview.type != MotherboardOverview.TYPE_LINK_SUPPORT:
@@ -77,6 +106,9 @@ def start_parser_motherboard_support_page(motherboard_overview):
         return
     if "rog-strix-x299-e-gaming-ii-model" in motherboard_overview.text:
         print("it's ii and it's motherboard doesn't have support page")
+        return
+    if "rog-strix-b760-a-gaming-wifi" in motherboard_overview.text:
+        print("it's b760-a-gaming-wifi and it's motherboard doesn't have support page")
         return
     
     print("start_parser_motherboard_support_page: ", motherboard_overview.text)
@@ -107,8 +139,19 @@ def parse_motherboard_support_page_rog(motherboard_overview):
     driver = utils.swebdriver.create_driver()
     driver.get(link)
 
-    menu_elements = driver.find_elements(By.CSS_SELECTOR, '[class^="Tabs__tabs"] ul[role="tablist"] li')
+    # the page has either a tab list (several support tables) or a single tab title;
+    # wait_for_element waits until the element is present and returns it, or None on timeout
+    wait_selector = '[class^="Tabs__tabs"] ul[role="tablist"] li'
+    utils.swebdriver.wait_for_element(driver, By.CSS_SELECTOR, wait_selector, 10)
+
+    menu_elements = driver.find_elements(By.CSS_SELECTOR, wait_selector)
     if len(menu_elements) == 0:
+        wait_selector2 = 'h2[class^="ProductSupportContent__tabTitle__"]'
+        if utils.swebdriver.wait_for_element(driver, By.CSS_SELECTOR, wait_selector2, 10) is None:
+            print("cannot find menu or tab title elements, returning")
+            driver.quit()
+            return motherboard_supports
+
         tab_title_element = driver.find_element(By.CSS_SELECTOR, 'h2[class^="ProductSupportContent__tabTitle__"]')
         if tab_title_element is None:
             print("tab_title_element is None")
@@ -290,9 +333,12 @@ def parse_motherboard_support_page(motherboard_overview):
 
             for sub_menu_element in sub_menu_elements:
                 sub_menu_element_text = sub_menu_element_texts[tab_index_sub_menu]
-                print("sub_menu_element_text: ", sub_menu_element_text)
+                print("sub_menu_element_text: ", sub_menu_element_text)                
                 execute_script_str = "document.querySelectorAll('ul.productSupportSubTab0 li')[" + str(tab_index_sub_menu) + "].click()"
                 print("execute_script_str: ", execute_script_str)
+                # show length of ul.productSupportSubTab0 li through javascript
+                driver.execute_script("console.log('Length of sub menu elements: ' + document.querySelectorAll('ul.productSupportSubTab0 li').length);")
+                
                 driver.execute_script(execute_script_str)
                 sleep(10)
                 tab_index_sub_menu += 1

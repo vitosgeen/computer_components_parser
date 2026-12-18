@@ -1,0 +1,562 @@
+# Builds the entity tables (motherboards, cpus, memories, storage_devices) and the links between them
+# (motherboard_cpu, motherboard_memory, motherboard_storage_device) from motherboard_supports.
+#
+# motherboard_supports keeps the rows as the manufacturer sites give them (one JSON per board and part,
+# with different keys per site). Here every part is stored once, matched by a natural key, so that
+# "which boards take this CPU" and "which memory works on those boards" are plain joins.
+#
+# The build is a full recompute and is safe to run any number of times:
+#  - an entity keeps its id between runs (rows are matched by `key`); its fields are refreshed;
+#  - the link tables are replaced as a whole;
+#  - entities no motherboard links to any more are deleted.
+import json
+import re
+from collections import OrderedDict
+
+import utils.utils
+
+CPU_FIELDS = ["brand", "series", "model", "name", "socket", "cores", "frequency", "tdp", "l2", "l3"]
+MEMORY_FIELDS = ["vendor", "part_number", "size", "modules", "module_gb", "total_gb", "type", "speed", "ss_ds", "chip", "timing", "voltage", "xmp_expo"]
+STORAGE_FIELDS = ["vendor", "model", "type", "interface", "size"]
+
+# device types in the lists that are not storage
+NOT_STORAGE_TYPES = {"controller cards", "raid controller card"}
+
+
+def build_support_entities(db):
+    supports = db.cursor.execute(
+        'SELECT s.id, s.mb_item_id, s.type, s.data, i.category FROM motherboard_supports s '
+        'JOIN motherboard_items i ON i.id = s.mb_item_id ORDER BY s.id').fetchall()
+    board_sockets = first_value_by_board(db, 'cpu_socket')
+    board_memory_types = memory_types_by_board(db)
+
+    cpus, memories, storages = OrderedDict(), OrderedDict(), OrderedDict()
+    cpu_links, memory_links, storage_links = {}, {}, {}
+
+    for row in supports:
+        try:
+            data = json.loads(row['data'])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        mb_item_id = row['mb_item_id']
+        if row['type'] == 'cpu':
+            part = cpu_from_row(data, row['category'], board_sockets.get(mb_item_id))
+            if part:
+                entity, link = part
+                merge(cpus, entity)
+                merge_link(cpu_links, (mb_item_id, entity['key']), link)
+        elif row['type'] == 'memory':
+            part = memory_from_row(data, board_memory_types.get(mb_item_id))
+            if part:
+                entity, link = part
+                merge(memories, entity)
+                merge_link(memory_links, (mb_item_id, entity['key']), link)
+        elif row['type'] == 'device':
+            entity = storage_from_row(data)
+            if entity:
+                merge(storages, entity)
+                storage_links.setdefault((mb_item_id, entity['key']), {})
+
+    cpu_ids = save_entities(db, 'cpus', CPU_FIELDS, cpus)
+    memory_ids = save_entities(db, 'memories', MEMORY_FIELDS, memories)
+    storage_ids = save_entities(db, 'storage_devices', STORAGE_FIELDS, storages)
+
+    save_links(db, 'motherboard_cpu', 'cpu_id', ['stepping', 'bios', 'note'], cpu_links, cpu_ids)
+    save_links(db, 'motherboard_memory', 'memory_id', ['run_speed', 'dimm', 'note'], memory_links, memory_ids)
+    save_links(db, 'motherboard_storage_device', 'storage_device_id', [], storage_links, storage_ids)
+
+    removed = {
+        'cpus': delete_unlinked(db, 'cpus', 'motherboard_cpu', 'cpu_id'),
+        'memories': delete_unlinked(db, 'memories', 'motherboard_memory', 'memory_id'),
+        'storage_devices': delete_unlinked(db, 'storage_devices', 'motherboard_storage_device', 'storage_device_id'),
+    }
+    motherboards = build_motherboards(db)
+    db.conn.commit()
+    print(f"build_support_entities: {motherboards} motherboards, {len(cpus)} cpus / {len(cpu_links)} links, "
+          f"{len(memories)} memories / {len(memory_links)} links, "
+          f"{len(storages)} storage devices / {len(storage_links)} links; unlinked removed: {removed}")
+    return {'motherboards': motherboards, 'cpus': len(cpus), 'memories': len(memories), 'storage_devices': len(storages)}
+
+
+# ---------- CPU ----------
+
+def cpu_from_row(data, category, board_socket):
+    """(entity, link) from one CPU support row, or None. Handles:
+    ASUS QVL   {"Processor": "Core™ i9", "CPU No.": "i9-14900K", "Frequency", "Wattage", "L3", "Core", "Stepping", "Validated since BIOS"}
+    ASUS flat  {"CPU": "...", "CPU No.": "Core i5-4440", "Processor": "Core", ... "Validated since BIOS", "Validated since PCB", "Note"}
+    ASRock     {"Socket": "1700", "Family": "Core i9", "Number"/"Model": "i9-13900(B0)", "Power", "Core": <code name>,
+                "Frequency", "Cache"/"L2 Cache"/"L3 Cache", "CPU Rev.", "Validated BIOS"}"""
+    if "Family" in data:
+        series = data.get("Family")
+        number = data.get("Model") or data.get("Number")
+        cores = None  # ASRock "Core" is the code name ("Raptor Lake-S")
+        frequency, tdp = data.get("Frequency"), data.get("Power")
+        l2 = data.get("L2 Cache")
+        l3 = data.get("L3 Cache") or data.get("Cache")
+        socket = socket_name(data.get("Socket"))
+        bios = data.get("Validated BIOS") or data.get("Bootable since BIOS")
+        note = None
+    else:
+        series = data.get("Processor")
+        number = data.get("CPU No.")
+        cores = data.get("Core")
+        frequency, tdp = data.get("Frequency"), data.get("Wattage")
+        l2, l3 = data.get("L2"), data.get("L3")
+        socket = socket_name(data.get("Socket"))
+        bios = data.get("Validated since BIOS")
+        note = data.get("Note")
+
+    number_clean, stepping = clean_cpu_number(number)
+    if not number_clean:
+        return None
+    series_clean = clean_text(series)
+    stepping = clean_text(data.get("Stepping") or data.get("CPU Rev.")) or stepping
+
+    socket = socket or board_socket
+    brand = brand_name(category, series_clean, number_clean, socket)
+    model = cpu_model(series_clean, number_clean)
+    if not model:
+        return None
+    entity = {
+        "key": f"{(brand or '').upper()}|{model.upper()}",
+        "brand": brand,
+        "series": series_clean,
+        "model": model,
+        "name": cpu_display_name(series_clean, number_clean),
+        "socket": socket,
+        "cores": int_or_none(cores),
+        "frequency": clean_text(frequency),
+        "tdp": clean_text(tdp),
+        "l2": clean_text(l2),
+        "l3": clean_text(l3),
+    }
+    link = {"stepping": stepping, "bios": clean_text(bios), "note": clean_text(note)}
+    return entity, link
+
+
+def clean_cpu_number(number):
+    """"i9-13900(B0)*" -> ("i9-13900", "B0"); "PRO 8300GE(100-000001189)" -> ("PRO 8300GE", None)."""
+    text = clean_text(number)
+    if not text:
+        return None, None
+    stepping = None
+    for inner in re.findall(r'\(([^()]*)\)', text):
+        if re.fullmatch(r'[A-Z]-?\d', inner.strip(), re.I):
+            stepping = inner.strip().upper()
+    text = re.sub(r'\([^()]*\)', ' ', text)
+    text = re.sub(r'\s+', ' ', text.replace('*', '')).strip()
+    return text, stepping
+
+
+def cpu_model(series, number):
+    """The model code that is the same in every list: "13900K", "285K", "PRO 8700G", "E3-1240 V3", "W-2295", "X2 240"."""
+    text = re.sub(r'^(INTEL|AMD)\s+', '', number.upper())
+    text = re.sub(r'\bW(\d{4})', r'W-\1', text)          # "Xeon W1250P" = "W-1250P"
+    text = re.sub(r'-(V\d)\b', r' \1', text)              # "E5-2620-V3" = "E5-2620 V3"
+    text = re.sub(r'\s+DUAL EDITION$', '', text)           # "9950X3D2 Dual Edition" = "9950X3D2"
+    tokens = text.split()
+    if not tokens:
+        return None
+    # "E3-1240 V3": the version belongs to the model
+    if len(tokens) > 1 and re.fullmatch(r'V\d', tokens[-1]):
+        tokens[-2:] = [tokens[-2] + ' ' + tokens[-1]]
+    # the model number is the last token with a digit; words after it belong to it ("270K PLUS", "9950X3D2 DUAL EDITION")
+    index = max([i for i, token in enumerate(tokens) if re.search(r'\d', token)] or [len(tokens) - 1])
+    # "i9-13900K" -> "13900K", "Ultra 9-285K" -> "285K" (the series part is not in every list)
+    number_token = re.sub(r'^(I[3579]|(ULTRA)?\d)-', '', tokens[index])
+    prefix_stripped = number_token != tokens[index]
+    code = ' '.join([number_token] + tokens[index + 1:])
+    # a short bare number ("Athlon II X2 240", "Sempron 140") is only unique with the word before it,
+    # unless that word is part of the series name every list has ("Core Ultra 5 225", "Core i7 920")
+    if re.fullmatch(r'\d{1,3}', code) and index > 0 and not prefix_stripped:
+        previous = tokens[index - 1]
+        if previous not in ('CORE', 'ULTRA', 'PRO') and not re.fullmatch(r'I?\d', previous):
+            code = previous + ' ' + code
+    words = set(tokens) | set((series or '').upper().split())
+    if 'PRO' in words and not code.startswith('PRO ') and not re.search(r'WX$', code):
+        code = 'PRO ' + code
+    return code
+
+
+def cpu_display_name(series, number):
+    """"Core i9" + "i9-13900K" -> "Core i9-13900K"; "Core Ultra 9" + "Ultra 9-285K" -> "Core Ultra 9-285K";
+    "Ryzen 5" + "Ryzen 5 7500X3D" -> "Ryzen 5 7500X3D"; "Ryzen 3 PRO" + "PRO 8300GE" -> "Ryzen 3 PRO 8300GE"."""
+    if not series:
+        return number
+    words = series.split()
+    upper = number.upper()
+    for n in range(len(words), 0, -1):
+        prefix = ' '.join(words[-n:]).upper()
+        if upper == prefix or upper.startswith(prefix + '-') or upper.startswith(prefix + ' '):
+            return ' '.join(words[:-n] + [number])
+    return series + ' ' + number
+
+
+def brand_name(category, series, number, socket=None):
+    if category in ('Intel', 'AMD'):
+        return category
+    # ASRock boards have no platform category; the socket tells it
+    socket = (socket or '').upper()
+    if socket.startswith('LGA'):
+        return 'Intel'
+    if re.match(r'^(AM\d|FM\d|STR|SP\d|SWRX|TR|S?TRX)', socket):
+        return 'AMD'
+    text = f"{series or ''} {number}".upper()
+    if re.search(r'RYZEN|EPYC|ATHLON|THREADRIPPER|PHENOM|SEMPRON|OPTERON|\bFX\b', text):
+        return 'AMD'
+    if re.search(r'CORE|XEON|PENTIUM|CELERON|ATOM|ULTRA', text):
+        return 'Intel'
+    return category
+
+
+def socket_name(socket):
+    socket = clean_text(socket)
+    if not socket:
+        return None
+    socket = socket.replace('*', '').strip()
+    if re.fullmatch(r'\d{3,4}', socket):
+        return 'LGA' + socket
+    socket = utils.utils.search_known_socket(socket) or socket.upper().replace(' ', '')
+    # "TR5" and "sTR5" are the same socket
+    return SOCKET_ALIASES.get(socket, socket)
+
+
+SOCKET_ALIASES = {'TR5': 'STR5', 'WRX8': 'SWRX8', 'TRX4': 'STRX4'}
+
+
+# ---------- memory ----------
+
+def memory_from_row(data, board_memory_type):
+    """(entity, link) from one memory support row, or None. Handles:
+    ASUS    {"Vendors", "Part No.", "Size", "XMP/EXPO", "RAM Speed", "Run Speed", "SS/DS", "Chip Brand", "Timing", "Voltage", "DIMM", "Remark"}
+    ASRock  {"Type": "DDR5", "": <vendor>, "RAM Speed", "Supported Speed", "Size", "Module": <part>, "Chip", "SS/DS",
+             "XMP": "v", "EXPO": "v", "DIMM Socket Support", "OC", "BIOS": <voltage>, "Note", "notice": <list title>}"""
+    if "Module" in data or ("Part No." not in data and "" in data):
+        vendor, part = data.get(""), data.get("Module")
+        xmp = '/'.join(name for name in ('XMP', 'EXPO') if clean_text(data.get(name)))
+        voltage = data.get("BIOS") if re.fullmatch(r'\d\.\d+', clean_text(data.get("BIOS")) or '') else None
+        entity_data = {"size": data.get("Size"), "type": data.get("Type"), "speed": data.get("RAM Speed"),
+                       "ss_ds": data.get("SS/DS"), "chip": data.get("Chip"), "timing": None, "voltage": voltage, "xmp_expo": xmp}
+        link = {"run_speed": data.get("Supported Speed"), "dimm": data.get("DIMM Socket Support"),
+                "note": ' '.join(filter(None, [clean_text(data.get("notice")), clean_text(data.get("Note"))]))}
+    else:
+        vendor, part = data.get("Vendors"), data.get("Part No.")
+        entity_data = {"size": data.get("Size"), "type": None, "speed": data.get("RAM Speed"), "ss_ds": data.get("SS/DS"),
+                       "chip": data.get("Chip Brand"), "timing": data.get("Timing"), "voltage": data.get("Voltage"),
+                       "xmp_expo": data.get("XMP/EXPO")}
+        link = {"run_speed": data.get("Run Speed"), "dimm": data.get("DIMM"), "note": data.get("Remark")}
+
+    vendor, part = clean_text(vendor), clean_text(part)
+    if not vendor or not part:
+        return None
+    size = memory_size(entity_data["size"])
+    entity = {key: clean_text(value) for key, value in entity_data.items()}
+    entity.update({
+        "key": f"{vendor.upper()}|{part.upper()}|{(size or '').upper()}",
+        "vendor": vendor,
+        "part_number": part,
+        "size": size,
+        "type": clean_text(entity_data["type"]) or board_memory_type,
+    })
+    entity.update(memory_size_parts(size))
+    link = {key: clean_text(value) or None for key, value in link.items()}
+    return entity, link
+
+
+def memory_size_parts(size):
+    """"2x16GB" -> 2 modules of 16 GB, 32 GB; "16GB" -> 1, 16, 16; anything else -> empty."""
+    m = re.fullmatch(r'(?:(\d+)x)?(\d+)GB', size or '', re.I)
+    if not m:
+        return {"modules": None, "module_gb": None, "total_gb": None}
+    modules, module_gb = int(m.group(1) or 1), int(m.group(2))
+    return {"modules": modules, "module_gb": module_gb, "total_gb": modules * module_gb}
+
+
+def memory_size(size):
+    """"2x 16GB" -> "2x16GB", "16 GB" -> "16GB"."""
+    size = clean_text(size)
+    if not size:
+        return None
+    size = re.sub(r'\s+', '', size)
+    return re.sub(r'(?i)(\d)\s*[x*]\s*(\d)', r'\1x\2', size)
+
+
+# ---------- storage ----------
+
+def storage_from_row(data):
+    """Entity from one device support row, or None. Handles:
+    ASUS    {"Device Type": "M.2 SSD", "Type", "Vendor", "Model", "Interface/mode"}
+    ASRock  {"Vender", "Size", "Interface", "Length", "Part No."}"""
+    if "Vender" in data:
+        vendor, model = data.get("Vender"), data.get("Part No.")
+        interface, size = clean_text(data.get("Interface")), clean_text(data.get("Size"))
+        if clean_text(data.get("Length")):
+            type = "M.2 SSD"
+        elif interface and 'SATA' in interface.upper():
+            type = "SATA SSD"
+        else:
+            type = None
+    else:
+        vendor, model = data.get("Vendor"), data.get("Model")
+        interface, size = clean_text(data.get("Interface/mode")), None
+        type = storage_type(data.get("Device Type"))
+        if (clean_text(data.get("Device Type")) or '').lower() in NOT_STORAGE_TYPES:
+            return None
+    vendor, model = clean_text(vendor), clean_text(model)
+    if not vendor or not model:
+        return None
+    return {"key": f"{vendor.upper()}|{model.upper()}", "vendor": vendor, "model": model,
+            "type": type, "interface": interface, "size": size}
+
+
+def storage_type(device_type):
+    """"M.2 SSD(M Key)" -> "M.2 SSD", "HDD Devices" -> "HDD", "SSD Devices" -> "SSD"."""
+    text = clean_text(device_type)
+    if not text:
+        return None
+    text = re.sub(r'\s*\([^)]*\)\s*', '', text)
+    return re.sub(r'\s+Devices$', '', text)
+
+
+# ---------- board data ----------
+
+def first_value_by_board(db, techspec_type):
+    values = {}
+    for row in db.cursor.execute('SELECT mb_item_id, text FROM motherboard_techspecs WHERE type = ? ORDER BY id', (techspec_type,)):
+        values.setdefault(row['mb_item_id'], row['text'])
+    return values
+
+
+def memory_types_by_board(db):
+    """DDR3/DDR4/DDR5 from the board's memory techspec; boards that name several types get none."""
+    found = {}
+    for row in db.cursor.execute("SELECT mb_item_id, text FROM motherboard_techspecs WHERE type = 'memory'"):
+        for ddr in re.findall(r'\bDDR\s?([345])\b', row['text'] or '', re.I):
+            found.setdefault(row['mb_item_id'], set()).add('DDR' + ddr)
+    return {mb_item_id: types.pop() for mb_item_id, types in found.items() if len(types) == 1}
+
+
+# ---------- saving ----------
+
+def merge(entities, entity):
+    """The first row of a part gives its fields; later rows only fill the ones still empty."""
+    stored = entities.get(entity['key'])
+    if stored is None:
+        entities[entity['key']] = entity
+        return
+    for field, value in entity.items():
+        if stored.get(field) in (None, '') and value not in (None, ''):
+            stored[field] = value
+
+
+def merge_link(links, key, link):
+    """A board can list the same part more than once (two steppings, two DIMM configurations):
+    the distinct values are kept, "B0, C0"; DIMM counts are joined as a set, "1,2,4"."""
+    stored = links.get(key)
+    if stored is None:
+        links[key] = dict(link)
+        return
+    for field, value in link.items():
+        if value in (None, ''):
+            continue
+        if field == 'dimm':
+            counts = set(re.split(r'\s*,\s*', stored.get(field) or '')) | set(re.split(r'\s*,\s*', value))
+            counts.discard('')
+            stored[field] = ','.join(sorted(counts, key=lambda c: (not c.isdigit(), int(c) if c.isdigit() else 0, c)))
+            continue
+        values = [v for v in (stored.get(field) or '').split(', ') if v]
+        if value not in values:
+            stored[field] = ', '.join(values + [value])
+
+
+def save_entities(db, table, fields, entities):
+    """Upsert by key; updated_at changes only when a field did. Returns {key: id}."""
+    columns = ', '.join(['key'] + fields)
+    placeholders = ', '.join(['?'] * (len(fields) + 1))
+    updates = ', '.join(f'{field} = excluded.{field}' for field in fields)
+    changed = ' OR '.join(f'{table}.{field} IS NOT excluded.{field}' for field in fields)
+    db.cursor.executemany(
+        f'INSERT INTO {table} ({columns}) VALUES ({placeholders}) '
+        f'ON CONFLICT(key) DO UPDATE SET {updates}, updated_at = CURRENT_TIMESTAMP WHERE {changed}',
+        [[entity['key']] + [entity.get(field) for field in fields] for entity in entities.values()])
+    return {row['key']: row['id'] for row in db.cursor.execute(f'SELECT id, key FROM {table}')}
+
+
+def save_links(db, table, id_column, fields, links, ids):
+    db.cursor.execute(f'DELETE FROM {table}')
+    columns = ', '.join(['mb_item_id', id_column] + fields)
+    placeholders = ', '.join(['?'] * (len(fields) + 2))
+    db.cursor.executemany(
+        f'INSERT INTO {table} ({columns}) VALUES ({placeholders})',
+        [[mb_item_id, ids[key]] + [link.get(field) for field in fields] for (mb_item_id, key), link in links.items()])
+
+
+def delete_unlinked(db, table, link_table, id_column):
+    db.cursor.execute(f'DELETE FROM {table} WHERE id NOT IN (SELECT {id_column} FROM {link_table})')
+    return db.cursor.rowcount
+
+
+# ---------- helpers ----------
+
+def clean_text(value):
+    if value is None:
+        return None
+    text = re.sub(r'[™®©]', '', str(value))
+    text = re.sub(r'\s+', ' ', text).strip()
+    return text or None
+
+
+def int_or_none(value):
+    text = clean_text(value)
+    return int(text) if text and re.fullmatch(r'\d{1,3}', text) else None
+
+
+# ---------- motherboards ----------
+
+MOTHERBOARD_FIELDS = ["manufacturer", "platform", "name", "model", "socket", "chipset", "form_factor",
+                      "memory_type", "memory_slots", "max_memory_gb", "image", "link", "price"]
+
+# most specific first: "Micro ATX" and "E-ATX" also contain "ATX"
+FORM_FACTORS = [
+    (r'SSI[\s-]*EEB|\bEEB\b', 'EEB'),
+    (r'SSI[\s-]*CEB|\bCEB\b', 'CEB'),
+    (r'\bXL[\s-]*ATX', 'XL-ATX'),
+    (r'\bE[\s-]*ATX|EXTENDED[\s-]*ATX', 'E-ATX'),
+    (r'MICRO[\s-]*ATX|\bM[\s-]*ATX|\bU[\s-]*ATX', 'Micro ATX'),
+    (r'THIN[\s-]*MINI[\s-]*ITX', 'Thin Mini-ITX'),
+    (r'MINI[\s-]*ITX', 'Mini-ITX'),
+    (r'MINI[\s-]*DTX', 'Mini-DTX'),
+    (r'\bATX', 'ATX'),
+]
+# board sizes in cm (either order) when the text only gives the size
+FORM_FACTOR_SIZES = [((30.5, 24.4), 'ATX'), ((24.4, 24.4), 'Micro ATX'), ((17.0, 17.0), 'Mini-ITX'),
+                     ((30.5, 26.7), 'E-ATX'), ((30.5, 27.7), 'E-ATX'), ((30.5, 33.0), 'EEB'), ((30.5, 25.9), 'CEB')]
+
+
+# sockets whose boards all take one memory type (LGA1700 and older Intel sockets had DDR4 and DDR5 / DDR3 and DDR4 boards)
+SOCKET_MEMORY_TYPES = {'AM4': 'DDR4', 'AM5': 'DDR5', 'LGA1851': 'DDR5', 'STR5': 'DDR5', 'SWRX8': 'DDR4', 'STRX4': 'DDR4',
+                       'TR4': 'DDR4', 'LGA4677': 'DDR5', 'LGA2066': 'DDR4', 'LGA2011-V3': 'DDR4', 'LGA1200': 'DDR4',
+                       'LGA3647': 'DDR4'}
+
+
+def build_motherboards(db):
+    """One row per motherboard_items row, with the fields parsed out of its techspecs. Upsert by id."""
+    specs = {}
+    for row in db.cursor.execute(
+            "SELECT mb_item_id, type, text FROM motherboard_techspecs "
+            "WHERE type IN ('cpu_socket', 'cpu', 'chipset', 'form_factor', 'memory', 'name', 'model', 'image') ORDER BY id"):
+        specs.setdefault(row['mb_item_id'], {}).setdefault(row['type'], []).append(row['text'] or '')
+    overviews = {}
+    for row in db.cursor.execute("SELECT mb_item_id, type, text FROM motherboard_overviews "
+                                 "WHERE type IN ('name', 'model', 'image') ORDER BY id"):
+        overviews.setdefault(row['mb_item_id'], {}).setdefault(row['type'], []).append(row['text'] or '')
+
+    boards = []
+    for item in db.cursor.execute('SELECT id, title, link, price, category, manufacturer FROM motherboard_items ORDER BY id').fetchall():
+        spec, overview = specs.get(item['id'], {}), overviews.get(item['id'], {})
+        memory = spec.get('memory', [])
+        chipset = chipset_name(spec.get('chipset', [])) or chipset_name([item['title'] or ''])
+        # the techspec row, else the CPU text, else the chipset (boards whose manufacturer run never derived it)
+        socket = first(spec.get('cpu_socket')) \
+            or next(filter(None, (utils.utils.search_known_socket(text) for text in spec.get('cpu', []))), None) \
+            or (utils.utils.search_socket_by_chipset(chipset) if chipset else None)
+        socket = SOCKET_ALIASES.get(socket, socket)
+        boards.append({
+            "id": item['id'],
+            "manufacturer": item['manufacturer'],
+            "platform": item['category'] if item['category'] in ('Intel', 'AMD') else brand_name(None, chipset or '', '', socket),
+            "name": clean_text(first(spec.get('name')) or first(overview.get('name')) or item['title']),
+            "model": clean_text(first(spec.get('model')) or first(overview.get('model'))),
+            "socket": socket,
+            "chipset": chipset,
+            "form_factor": form_factor_name(spec.get('form_factor', [])),
+            "memory_type": memory_type_name(memory) or SOCKET_MEMORY_TYPES.get(socket),
+            "memory_slots": memory_slots(memory),
+            "max_memory_gb": max_memory_gb(memory),
+            "image": full_image_url(first(spec.get('image')) or first(overview.get('image'))),
+            "link": item['link'],
+            "price": item['price'] if isinstance(item['price'], (int, float)) else None,
+        })
+
+    columns = ', '.join(['id'] + MOTHERBOARD_FIELDS)
+    placeholders = ', '.join(['?'] * (len(MOTHERBOARD_FIELDS) + 1))
+    updates = ', '.join(f'{field} = excluded.{field}' for field in MOTHERBOARD_FIELDS)
+    changed = ' OR '.join(f'motherboards.{field} IS NOT excluded.{field}' for field in MOTHERBOARD_FIELDS)
+    db.cursor.executemany(
+        f'INSERT INTO motherboards ({columns}) VALUES ({placeholders}) '
+        f'ON CONFLICT(id) DO UPDATE SET {updates}, updated_at = CURRENT_TIMESTAMP WHERE {changed}',
+        [[board['id']] + [board[field] for field in MOTHERBOARD_FIELDS] for board in boards])
+    db.cursor.execute('DELETE FROM motherboards WHERE id NOT IN (SELECT id FROM motherboard_items)')
+    return len(boards)
+
+
+def chipset_name(texts):
+    """"Intel® Z790 Chipset" -> "Z790", "- AMD B650" -> "B650", "AMD TRX50" -> "TRX50", title "PRIME B760M-A" -> "B760"."""
+    for text in texts:
+        text = clean_text(text) or ''
+        # "A620A", and title suffixes "B760M-", "B250I ", "H610T"
+        m = re.search(r'\b(W?TRX\d{2}|WRX\d{2}|[ABHQZXWC]\d{2,3}[AE]?)(?=[MIT]?\b|[MIT]?-|\s)', text.upper())
+        if m:
+            return m.group(1)
+    return None
+
+
+def form_factor_name(texts):
+    text = ' '.join(clean_text(t) or '' for t in texts).upper()
+    for pattern, name in FORM_FACTORS:
+        if re.search(pattern, text):
+            return name
+    for a, b in re.findall(r'(\d+(?:\.\d+)?)\s*CM\s*X\s*(\d+(?:\.\d+)?)\s*CM', text):
+        size = sorted([float(a), float(b)], reverse=True)
+        for (x, y), name in FORM_FACTOR_SIZES:
+            if abs(size[0] - max(x, y)) <= 0.3 and abs(size[1] - min(x, y)) <= 0.3:
+                return name
+        # shortened boards: the largest standard the size fits into
+        if size[0] <= 17.3:
+            return 'Mini-ITX'
+        if size[0] <= 24.7:
+            return 'Micro ATX'
+        if size[0] <= 31.2 and size[1] <= 24.7:
+            return 'ATX'
+        if size[0] <= 31.2 and size[1] <= 27.9:
+            return 'E-ATX'
+    return None
+
+
+def memory_type_name(texts):
+    # also glued text: "DDR45000(OC)", "ChannelDDR42666", "2DDR3", "DDR3L"; not LPDDR
+    types = sorted({'DDR' + d for text in texts
+                    for d in re.findall(r'(?<!LP)DDR\s?([2345])(?=L\b|\b|\d{4})', text or '', re.I)})
+    return '/'.join(types) or None
+
+
+def memory_slots(texts):
+    counts = [int(n) for text in texts for n in re.findall(r'(\d{1,2})\s*x\s*(?:DDR\d\s*)?(?:U-?|SO-?|R-?)?DIMM', text or '', re.I)]
+    counts += [int(n) for text in texts for n in re.findall(r'Total\s+Slots\s*:\s*(\d{1,2})\b', text or '', re.I)]
+    return max(counts) if counts else None
+
+
+def max_memory_gb(texts):
+    sizes = []
+    for text in texts:
+        for number, unit in re.findall(r'max(?:imum)?\.?\s*(?:capacity of system memory\s*:?|memory size\s*:?|up to)?\s*(\d+(?:\.\d+)?)\s*(GB|TB)',
+                                       text or '', re.I):
+            sizes.append(float(number) * (1024 if unit.upper() == 'TB' else 1))
+    return int(max(sizes)) if sizes else None
+
+
+def first(values):
+    for value in values or []:
+        if value and value.strip():
+            return value.strip()
+    return None
+
+
+def full_image_url(src):
+    """ASUS image service thumbnails ("https://dlcdnwebimgs.asus.com/gain/<id>//w184") -> the full image ("https://dlcdnwebimgs.asus.com/gain/<id>/")."""
+    if not src:
+        return src
+    m = re.match(r'^(https?://dlcdnwebimgs\.asus\.com/gain/[^/]+/)', src)
+    return m.group(1) if m else src

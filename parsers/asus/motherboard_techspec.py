@@ -71,7 +71,9 @@ def parse_motherboard_techspec_page(content, motherboard_overview):
     motherboard_techspecs = []
     
     motherboard_techspec = parse_motherboard_techspec_name(content, motherboard_overview)
-    motherboard_techspecs.append(motherboard_techspec)
+    # the name is optional; a None here would crash the caller when it sets mb_item_id
+    if motherboard_techspec is not None:
+        motherboard_techspecs.append(motherboard_techspec)
 
     motherboard_techspecs_rows = parse_motherboard_techspec_rows(content, motherboard_overview)
     # if motherboard_techspecs_rows length is 0, return
@@ -80,30 +82,34 @@ def parse_motherboard_techspec_page(content, motherboard_overview):
         print("motherboard_techspecs_rows: ", motherboard_techspecs_rows)
         return None
     motherboard_techspecs += motherboard_techspecs_rows 
+
+    # rog.asus.com: the row selector skips the product card, so take its image separately
+    if not any(row.type == MotherboardTechSpec.TYPE_IMAGE for row in motherboard_techspecs):
+        img = BeautifulSoup(content, 'html.parser').select_one('[class*="ProductSpecSingle__productSpecItemImage__"] img[src]')
+        if img is not None:
+            motherboard_techspecs.append(MotherboardTechSpec(id=None, mb_item_id=motherboard_overview.mb_item_id, type=MotherboardTechSpec.TYPE_IMAGE, text=utils.utils.absolute_url(img['src'], motherboard_overview.text), updated_at=None))
     return motherboard_techspecs
 
 def parse_motherboard_techspec_rows(content, motherboard_overview):
     soup = BeautifulSoup(content, 'html.parser')
+    # (selector, row parser); the first selector that matches wins
     selectors = [
-        '#productTableBody > div > div',
-        '.specContent > div > div > div',
-        '.TechSpec > div'
+        ('#productTableBody > div > div', parse_motherboard_techspec_rows_1),
+        # rog.asus.com spec page: one row per section (h2 title + value)
+        ('[class*="ProductSpecSingle__productSpecItemRow__"]', parse_motherboard_techspec_rows_2),
+        ('.specContent > div > div > div', parse_motherboard_techspec_rows_2),
+        ('.TechSpec > div', parse_motherboard_techspec_rows_3),
     ]
     motherboard_techspecs = []
-    for index, selector in enumerate(selectors):
+    for selector, parse_rows in selectors:
         items = soup.select(selector)
         if len(items) == 0:
-            print("Error: asus motherboard techspec rows not found (selector: %s)" % selector)
-            # exit()
+            # older or other layouts; try the next selector
             continue
         print(f"Found {len(items)} items for selector: {selector}")
-        if index == 0:
-            return parse_motherboard_techspec_rows_1(items, motherboard_overview)
-        elif index == 1:
-            return parse_motherboard_techspec_rows_2(items, motherboard_overview)
-        elif index == 2:
-            return parse_motherboard_techspec_rows_3(items, motherboard_overview)
-        
+        return parse_rows(items, motherboard_overview)
+
+    print("Warning: asus motherboard techspec rows not found: %s" % motherboard_overview.text)
     return motherboard_techspecs
 
 def parse_motherboard_techspec_rows_2(items, motherboard_overview):
@@ -149,14 +155,16 @@ def parse_motherboard_techspec_rows_1(items, motherboard_overview):
                 id=None,
                 mb_item_id=motherboard_overview.mb_item_id,
                 type=MotherboardTechSpec.TYPE_IMAGE,
-                text=img['src'],
+                text=utils.utils.absolute_url(img['src'], motherboard_overview.text),
                 updated_at=None
             )
             motherboard_techspecs.append(motherboard_techspec)
         
         name = item.select_one('div.rowTableTitle')
         if name is None:
-            print("Error: asus motherboard techspec name not found")
+            # the first row holds only the product image (already taken above)
+            if img is None:
+                print("Warning: asus motherboard techspec row without title skipped: %s" % motherboard_overview.text)
             continue
         name = name.text
         if "model" in name.lower():
@@ -446,13 +454,14 @@ def parse_motherboard_techspec_name(content, motherboard_overview):
     selectors = [
         'h1[tabindex]',
         '#productTabBarContainer h1',
+        # new asus.com layout (2026): the name is a div in the sticky header
+        'div[class*="__modelName___"]',
     ]
     soup = BeautifulSoup(content, 'html.parser')
     for selector in selectors:            
         name = soup.select_one(selector)
         if name is None:
-            print("Error: asus motherboard techspec name not found (selector: %s)" % selector)
-            # exit()
+            # older layouts; try the next selector
             continue
         name = name.text
         return MotherboardTechSpec(
@@ -462,6 +471,7 @@ def parse_motherboard_techspec_name(content, motherboard_overview):
             text=name,
             updated_at=None
         )
+    print("Warning: asus motherboard techspec name not found: %s" % motherboard_overview.text)
     return None
 
 def parse_motherboard_techspec_type_image_2(item, motherboard_overview):
@@ -471,7 +481,7 @@ def parse_motherboard_techspec_type_image_2(item, motherboard_overview):
             id=None,
             mb_item_id=motherboard_overview.mb_item_id,
             type=MotherboardTechSpec.TYPE_IMAGE,
-            text=img['src'],
+            text=utils.utils.absolute_url(img['src'], motherboard_overview.text),
             updated_at=None
         )
         return motherboard_techspec
@@ -508,7 +518,14 @@ def parse_motherboard_techspec_type_row_2(item, motherboard_overview):
 
     if "cpu" in h2.lower():
         value_html = item.select_one('[class^="ProductSpecSingle__productSpecListItem__"]')
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_CPU, motherboard_overview.mb_item_id, value_html)
+        rows = parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_CPU, motherboard_overview.mb_item_id, value_html)
+        # add the cpu_socket row, as the www.asus.com parser does
+        for row in list(rows or []):
+            socket = utils.utils.search_known_socket(row.text)
+            if socket is not None:
+                rows.append(MotherboardTechSpec(id=None, mb_item_id=motherboard_overview.mb_item_id, type=MotherboardTechSpec.TYPE_CPU_SOCKET, text=socket, updated_at=None))
+                break
+        return rows
     elif "chipset" in h2.lower():
         value_html = item.select_one('[class^="ProductSpecSingle__productSpecListItem__"]')
         return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_CHIPSET, motherboard_overview.mb_item_id, value_html)

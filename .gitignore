@@ -3,3 +3,7 @@ venv
 __pycache__
 cache/
 .env
+# local data: scraped SQLite database and debug screenshots
+database.db
+*.db-journal
+*.png

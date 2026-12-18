@@ -21,6 +21,38 @@ This project is designed to parse and extract information about computer compone
 2. Install dependencies.
 3. Run the parser on your data sources.
 
+## API Documentation
+
+When the API server is running, open `/docs` for interactive Swagger documentation.
+The OpenAPI specification is available at `/openapi.json`. The `/motherboards`
+endpoint requires a JWT access token, which can be obtained by posting valid
+credentials to `/login`.
+
+## Compatible parts (export)
+
+Besides the motherboards, the database keeps every compatible part once, linked to the
+motherboards it was validated on. Import these instead of parsing `motherboards_support`.
+
+| Table | Endpoint | One row is |
+|---|---|---|
+| `motherboards` | `/motherboard-list` | a motherboard: socket, chipset, form factor, memory type, DIMM slots, max memory, image; `id` = `/motherboards` id |
+| `cpus` | `/cpus` | a CPU model; `key` = brand + model (`INTEL\|13900K`, `AMD\|PRO 8700G`) |
+| `memories` | `/memories` | a memory module or kit; `key` = vendor + part number + size |
+| `storage_devices` | `/storage-devices` | an SSD / HDD / USB storage model; `key` = vendor + model |
+| `motherboard_cpu` | `/motherboard-cpu` | CPU validated on a board, with stepping and BIOS |
+| `motherboard_memory` | `/motherboard-memory` | memory validated on a board, with the speed it ran at and DIMM counts |
+| `motherboard_storage_device` | `/motherboard-storage-device` | storage device validated on a board |
+
+- `mb_item_id` in the link tables is the motherboard `id` (`/motherboard-list`, same as `/motherboards`).
+  `/motherboards` keeps returning the raw scraped data (overview, all techspec rows, support lists) for detail pages.
+- `id` of a part stays the same between rebuilds (rows are matched by `key`), so it can be stored
+  by the importer; `key` is the stable natural key if the database is ever recreated.
+- All list endpoints take `limit` (max 1000) and `offset` and return `{data, total, limit, offset}`.
+- `/cpus/{id}/compatible` shows the idea in one call: the CPU, its motherboards, and the memory and
+  storage validated on those motherboards.
+
+The tables are rebuilt at the end of every parser run, or without crawling with `make build-entities`.
+
 ## License
 
 MIT License
