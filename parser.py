@@ -21,6 +21,8 @@ import parsers.biostar.motherboard_support
 import parsers.biostar.motherboard_techspec
 import parsers.colorful
 import parsers.colorful.motherboard_list
+import parsers.colorful.motherboard_support
+import parsers.colorful.motherboard_techspec
 import parsers.evga
 import parsers.evga.motherboard_list
 import parsers.evga.motherboard_support
@@ -145,6 +147,8 @@ def start_parser(manufacture, db):
     elif manufacture.lower() == models.manufacturer.Manufacturer().COLORFUL.lower():
         motherboards = parsers.colorful.motherboard_list.start_parser_moterboard_list()
         add_motherboards(motherboards, mbir)
+        add_motherboards_techspecs(parsers.colorful.motherboard_techspec.start_parser_motherboard_techspec(mbir), mbtr)
+        parsers.colorful.motherboard_support.start_parser_motherboard_support(mbir, mbsr)
     elif manufacture.lower() == models.manufacturer.Manufacturer().EVGA.lower():
         motherboards = parsers.evga.motherboard_list.start_parser_moterboard_list()
         add_motherboards(motherboards, mbir)

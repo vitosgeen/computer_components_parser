@@ -1,59 +1,16 @@
-import random
-import json
-
 from models.motherboard_item import MotherboardItem
 from models.manufacturer import Manufacturer
-import utils
-import utils.download
+from parsers.colorful.site import MOTHERBOARDS_ID, site_url, get_json
 
-start_url = "https://en.colorful.cn/en/Home/GetProductPageList?mid=84&categoryIds=&pageSize=6&pageIndex=%page_index%"
+# every motherboard at once; the site itself asks for pages of 6
+list_url = site_url + f"/Home/GetProductPageList?mid={MOTHERBOARDS_ID}&categoryIds=&pageIndex=1&pageSize=1000"
+
 
 def start_parser_moterboard_list():
-    motherboards_items = [] # MotherboardItem[]
-    page = 1
-    while True:
-        url = start_url.replace('%page_index%', str(page))
-        page += 1
-        print("Start parsing: " + url)
-        # sleep for random time
-        sleep_rand = random.randint(1, 5)
-        # download content
-        content = utils.download.download_file(url, sleep_time=sleep_rand)
-        if content is None:
-            break
-
-        # parse content
-        tmp_motherboards_items = parse_content(content)
-        if len(tmp_motherboards_items) == 0:
-            break
-
-        print("End parsing: " + url)
-
-        # add to motherboards_items
-        motherboards_items += tmp_motherboards_items
-        
-
-    return motherboards_items
-
-def parse_content(content):
-    json_content = json.loads(content)
-    motherboards_items = []
-    
-    items = json_content["data"]
-    if len(items) == 0 or items is None:
-        return motherboards_items
-    
-    for item in items:
-        # get item details
-        orig_id = item["id"]
-        name = item["title"]
-        price = ""
-        url = "https://en.colorful.cn/en/home/product?mid=84&id=" + str(orig_id)
-        description = ""
-        category = ""
-        manufacturer = Manufacturer().COLORFUL
-        
-        # add to motherboards_items
-        motherboards_items.append(MotherboardItem(0, orig_id, name, price, url, description, category, manufacturer))
-
-    return motherboards_items
+    answer = get_json(list_url, is_valid=lambda answer: isinstance(answer, dict) and answer.get("data")
+                      and len(answer["data"]) == answer.get("total"))
+    if answer is None:
+        return []
+    return [MotherboardItem(0, item["id"], " ".join(item["title"].split()), "",
+                            f"{site_url}/home/product?mid={MOTHERBOARDS_ID}&id={item['id']}", "", "", Manufacturer().COLORFUL)
+            for item in answer["data"]]

@@ -105,6 +105,20 @@ def cpu_from_row(data, category, board_socket):
         socket = socket_name(data.get("Socket"))
         bios = data.get("Validated BIOS") or data.get("Bootable since BIOS")
         note = None
+    elif "BIOS edition" in data:
+        # COLORFUL {"Supplier": "Intel", "CPU Model": "I5-14400" / "Ultra 9-285T" / "Ryzen 9 9950X3D2" / "300", "Frequency": "4.3GHz",
+        #           "L3 Cache": "192MB", "GPU Frequency", "Core Name", "Process": "4nm", "Stepping", "Wattage", "BCLK", "BIOS edition": "1007"}
+        vendor = clean_text(data.get("Supplier"))
+        category = vendor if vendor in ('Intel', 'AMD') else category
+        number = re.sub(r'^I(?=[3579]-)', 'i', clean_text(data.get("CPU Model")) or '').replace('I4-9400', 'i5-9400')
+        number = re.sub(r'^Ryzen(?=\d)', 'Ryzen ', number)                             # "Ryzen3 5300GT"
+        number = re.sub(r'(?i)^(G\d{4}T?)\s+(Celeron|Pentium)$', r'\2 \1', number)     # "G5900 Celeron"
+        number = re.sub(r'(?<!PRO )\b(4[3467]50GE?)$', r'PRO \1', number)              # only made as PRO
+        family = re.match(r'(?:(i[3579]|Ultra [3579])-|(Ryzen (?:AI )?[3579])\s)', number)
+        series = (f"Core {family.group(1)}" if family.group(1) else family.group(2)) if family else None
+        cores, l2, note, socket = None, None, None, None
+        frequency, tdp, l3 = data.get("Frequency"), data.get("Wattage"), data.get("L3 Cache")
+        bios = data.get("BIOS edition")
     elif "CPU Model" in data:
         # GIGABYTE {"Vendor": "AMD", "CPU Model": "Ryzen 9 5950X" / "Core i9-11900K" / "Xeon E3-1220v3",
         #           "Cores/ Thread": "16C/32T", "Frequency", "L2 Cache", "L3 Cache", "Stepping", "Wattage",
@@ -304,6 +318,25 @@ def memory_from_row(data, board_memory_type):
                        "speed": data.get("SPD Speed (MT/s)"), "ss_ds": {"SINGLE": "SS", "DOUBLE": "DS"}.get(sided, sided),
                        "chip": data.get("Chipset"), "timing": None, "voltage": data.get("Voltage (V)"), "xmp_expo": None}
         link = {"run_speed": data.get("Supported Speed (MT/s)"), "dimm": msi_dimm_support(data), "note": data.get("notice")}
+    elif "Memory socket support" in data:
+        # COLORFUL {"CPU Series": "Ryzen 9000 Series CPU", "Speed": "5600原生", "Module Supplier": "G.SKILL (芝奇)", "Capacity": "24GB*2" / "16G",
+        #           "Ranks x DRAM devices": "1R*8", "Module P/N.", "SS/DS", "Chip Brand", "Timing", "Voltage": "1.40",
+        #           "Memory socket support": "1，2" / "1.2" / "V", "XMP": "V" / "N/A", "Native": "4800", "RGB"}
+        vendor = colorful_vendor(data.get("Module Supplier"))
+        part = colorful_part_number(data.get("Module P/N."), vendor)
+        # "16", "8*4" and "64C" are typing errors for "16G", "8G*4" and "64G"
+        capacity = re.match(r'(?i)(\d+)\s*[GC]?B?(?:\s*\*\s*(\d))?$', clean_text(data.get("Capacity")) or '')
+        modules = capacity.group(2) if capacity and capacity.group(2) not in (None, '1') else None
+        size = f"{modules + 'x' if modules else ''}{capacity.group(1)}GB" if capacity else data.get("Capacity")
+        speed = re.search(r'\d{4,5}', clean_text(data.get("Speed")) or '')  # also "X6400 E6000", "10200（8000 CPU）"
+        run_speed = re.search(r'\d{4,5}', clean_text(data.get("Run Speed")) or '')
+        voltage = re.sub(r'^([\d.]+)v?$', r'\1V', clean_text(data.get("Voltage")) or '', flags=re.I)
+        entity_data = {"size": size, "type": None, "speed": speed.group(0) if speed else None, "ss_ds": data.get("SS/DS"),
+                       "chip": data.get("Chip Brand"), "timing": data.get("Timing"), "voltage": voltage,
+                       "xmp_expo": "XMP" if clean_text(data.get("XMP")) == "V" else None}
+        link = {"run_speed": run_speed.group(0) if run_speed else None,
+                "dimm": ','.join(sorted(set(re.findall(r'[1248]', data.get("Memory socket support") or '')))),
+                "note": data.get("CPU Series")}
     elif "Module Supplier" in data and "Module P/N." in data:
         # GIGABYTE {"Speed": "9200", "Module Supplier", "Capacity"/"Density": "24GB", "Rank", "Module P/N.", "SS/DS",
         #           "Chip Brand", "Timing", "Voltage", "XMP": "v", "EXPO": "", "Native": "6400", "DIMM": "1,2", "notice": <CPU series>}
@@ -375,6 +408,44 @@ def msi_dimm_support(data):
             marks = [clean_text(re.sub(r'<[^>]+>', ' ', html.unescape(part))) for part in str(value or '').split('|')]
             return ','.join(c for c, mark in zip(counts, marks) if mark) or None
     return None
+
+
+# COLORFUL lists: product lines, Chinese names and typing errors of a vendor -> the name the other lists have; the first match wins
+COLORFUL_VENDORS = [
+    (r'七彩虹|^C[LO]+R?F|^IGAM|^CVN|^BATTLE-?AX', 'COLORFUL'),
+    (r'^XPG|^A-DATA|^WG\b|威刚', 'ADATA'),
+    (r'^TT\b', 'Thermaltake'),
+    (r'^ORIGIN', 'Origin Code'),
+    (r'^KINGSTON|^HY$|金士顿', 'Kingston'),
+    (r'金百达', 'KingBank'),
+    (r'英睿达', 'Crucial'),
+    (r'^GLOW|光威', 'GLOWAY'),
+    (r'储奇', 'CHUQI'),
+    (r'影驰', 'GALAX'),
+    (r'芝奇', 'G.SKILL'),
+    (r'海盗船|^CORSAIR', 'CORSAIR'),
+    (r'^ASAGRD', 'Asgard'),
+    (r'^GEI$', 'GEIL'),
+    (r'^PREOATDR', 'PREDATOR'),
+]
+
+
+def colorful_vendor(vendor):
+    """"iGame（影系列）" -> "COLORFUL", "TEAM-711" -> "TEAM"."""
+    vendor = clean_text(vendor) or ''
+    for pattern, name in COLORFUL_VENDORS:
+        if re.search(pattern, vendor, re.I):
+            return name
+    return re.sub(r'\s*[(（].*$|-\d{3}$', '', vendor)
+
+
+def colorful_part_number(part, vendor):
+    """"BA16G5200D5TP40R-K81C03（标签） BA16G5200D5TP40R（CPU-Z）" (on the label, in CPU-Z) -> "BA16G5200D5TP40R":
+    COLORFUL's own labels add the chip and latency code to the part number."""
+    part = re.split(r'\s*[(（]+\s*(?:标签|label|外观)', clean_text(part) or '', flags=re.I)[0]
+    if vendor == 'COLORFUL':
+        part = re.sub(r'\s*[\s-]\s*[A-Z][A-Z0-9]{1,2}C\d{2}$', '', part)
+    return part
 
 
 def evga_memory_type(speed, voltage):
@@ -597,6 +668,7 @@ FORM_FACTORS = [
     (r'MINI[\s-]*ITX', 'Mini-ITX'),
     (r'MINI[\s-]*DTX', 'Mini-DTX'),
     (r'\bATX', 'ATX'),
+    (r'(?<![\w-])ITX\b', 'Mini-ITX'),  # COLORFUL "170 x 180mm ITX"
 ]
 # board sizes in cm (either order) when the text only gives the size
 FORM_FACTOR_SIZES = [((30.5, 24.4), 'ATX'), ((24.4, 24.4), 'Micro ATX'), ((17.0, 17.0), 'Mini-ITX'),
@@ -713,7 +785,15 @@ def memory_slots(texts):
     counts += [int(n) for text in texts for n in re.findall(r'Total\s+Slots\s*:\s*(\d{1,2})\b', text or '', re.I)]
     # MSI: "4x DDR5, Maximum Memory Capacity 256GB"
     counts += [int(n) for text in texts for n in re.findall(r'^\s*(\d{1,2})\s*x\s*DDR\d\s*(?:,|$)', text or '', re.I)]
+    if counts:
+        return max(counts)  # below: also matches notes such as "... when four DIMMs are installed"
+    # COLORFUL: "4 DDR4 memory sockets are provided", "Four DDR5 memory sockets", "2*DDR4 SO-DIMM slots", "2 DIMM slots"
+    counts += [int(n) if n.isdigit() else MEMORY_SLOT_WORDS[n.lower()] for text in texts for n in re.findall(
+        r'(?<![\w.-])(?<!DDR )(\d{1,2}|one|two|four|eight)\s*[*×]?\s*(?:DDR\s?\d\s+)?(?:memory\s+(?:sockets|slots?)|(?:SO-?|U-?)?DIMMs?\b(?!\s+per\b))', text or '', re.I)]
     return max(counts) if counts else None
+
+
+MEMORY_SLOT_WORDS = {'one': 1, 'two': 2, 'four': 4, 'eight': 8}
 
 
 def max_memory_gb(texts):
@@ -721,7 +801,7 @@ def max_memory_gb(texts):
     for text in texts:
         # "Max 64GB", "Maximum Memory Capacity 256GB" (MSI), "memory slots, support up to 128GB" (MSI),
         # "4 x DDR4 DIMM sockets supporting up to 128 GB", "Max. Capacity 256 GB" (GIGABYTE)
-        for number, unit in re.findall(r'(?:max(?:imum)?\.?\s*(?:capacity of system memory\s*:?|memory size\s*:?|memory(?:\s+capacity)?\s*:?|capacity\s*:?|up to)?|support(?:s|ing)?\s+up\s+to)\s*(\d+(?:\.\d+)?)\s*(GB|TB)',
+        for number, unit in re.findall(r'(?:max(?:imum)?\.?\s*(?:capacity of system memory\s*:?|memory size\s*:?|memory(?:\s+capacity)?\s*:?|capacity\s*(?:of|:)?|up to)?|support(?:s|ing)?\s+up\s+to)\s*(\d+(?:\.\d+)?)\s*(GB|TB)',
                                        text or '', re.I):
             sizes.append(float(number) * (1024 if unit.upper() == 'TB' else 1))
     return int(max(sizes)) if sizes else None
