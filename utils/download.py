@@ -1,9 +1,11 @@
+import atexit
 
 import hashlib
 from lxml import html
 import json
 import os
 import random
+import re
 import requests
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
@@ -69,7 +71,9 @@ def download_file_by_selenium(url):
 
 
 def download_file_by_selenium_unvisible(url, is_valid=None):
-    # is_valid: optional function(content) -> bool; an invalid page (block, captcha, error) is not cached
+    # is_valid: optional function(content) -> bool; an invalid page (block, captcha, error) is not cached.
+    # A server's error answer (is_error_page) is never cached, with or without is_valid.
+    page_is_valid = lambda content: not is_error_page(content) and (is_valid is None or is_valid(content))
 
     # get hash of url
     hash = hashlib.md5(url.encode()).hexdigest()
@@ -79,7 +83,7 @@ def download_file_by_selenium_unvisible(url, is_valid=None):
     # check if file exists; drop a cached page that fails validation (cached by an older version)
     if os.path.exists(f'./downloads/{hash}'):
         cached = read_file(f'./downloads/{hash}')
-        if is_valid is None or (cached is not None and is_valid(cached)):
+        if cached is not None and page_is_valid(cached):
             return cached
         print(f'download_file_by_selenium_unvisible: cached page is invalid, downloading again: {url}')
         os.remove(f'./downloads/{hash}')
@@ -145,7 +149,7 @@ def download_file_by_selenium_unvisible(url, is_valid=None):
         print(e)
         return None
 
-    if is_valid is not None and not is_valid(content):
+    if not page_is_valid(content):
         print(f'download_file_by_selenium_unvisible: unexpected page, not cached: {url}')
         return None
 
@@ -282,6 +286,19 @@ def save_content_to_file(content, file):
         print(e)
         return None
     
+def is_error_page(content):
+    """A gateway error ("502 Bad Gateway" title) or a JSON refusal ({"status": 403, "body": ""}) saved in place of the page."""
+    if not content:
+        return True
+    if len(content) > 5000:
+        return False  # error answers are short; a real page may mention such numbers
+    if re.search(r'<title>[^<]*\b(?:403|50[0-4])\b', content, re.I):
+        return True
+    if '<pre' not in content:
+        return False
+    answer = parse_json_from_content(content)
+    return isinstance(answer, dict) and re.fullmatch(r'[45]\d\d', str(answer.get('status'))) is not None
+
 def parse_json_from_content(content):
     try:
         tree = html.fromstring(content)
@@ -294,3 +311,139 @@ def parse_json_from_content(content):
         return None
     
     return json_content
+
+# --- requests made from inside a page opened in Chrome ---------------------------------------
+# Sites behind Akamai (Gigabyte, MSI) refuse plain HTTP requests but answer the same request when
+# the page that normally sends it makes it. One Chrome stays open for the whole run; the answers
+# are cached in ./downloads like the other downloads (the key covers method, URL and body).
+
+BROWSER_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+BROWSER_FETCH_SCRIPT = """
+const [url, method, body] = arguments;
+const options = {method: method, headers: {'X-Requested-With': 'XMLHttpRequest'}};
+if (body !== null) {
+    options.body = body;
+    options.headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8';
+}
+const response = await fetch(url, options);
+return [response.status, await response.text()];
+"""
+_browser = {"driver": None, "origin": None}
+atexit.register(lambda: browser_close())
+
+
+def browser_fetch(url, page_url, method="GET", body=None, is_valid=None, sleep_time=None):
+    # url: the request; page_url: a page of the same site to send it from (opened once per site);
+    # is_valid: optional function(text) -> bool, an invalid answer is not cached
+    hash = hashlib.md5((method + " " + url + " " + (body or "")).encode()).hexdigest()
+    path = f"./downloads/{hash}"
+    if os.path.exists(path):
+        cached = read_file(path)
+        if cached is not None and (is_valid is None or is_valid(cached)):
+            return cached
+        os.remove(path)
+
+    print("browser_fetch:", method, url, body or "")
+    driver = _browser_on(page_url)
+    if driver is None:
+        return None
+    try:
+        status, text = driver.execute_script(BROWSER_FETCH_SCRIPT, url, method, body)
+    except Exception as e:
+        print("browser_fetch: request failed:", e)
+        browser_close()  # the next request starts a new browser
+        return None
+    if status != 200 or (is_valid is not None and not is_valid(text)):
+        print("browser_fetch: unexpected answer, not cached:", status, url)
+        _browser["origin"] = None  # the next request opens the page again (it may have been a block page)
+        return None
+
+    create_dir()
+    save_content_to_file(text, path)
+    time.sleep(random.uniform(1, 3) if sleep_time is None else sleep_time)
+    return text
+
+
+def browser_get_page(url, is_valid=None, wait=4):
+    # a whole page opened in the shared browser, cached by URL like download_file_by_selenium_unvisible
+    hash = hashlib.md5(url.encode()).hexdigest()
+    path = f"./downloads/{hash}"
+    if os.path.exists(path):
+        cached = read_file(path)
+        if cached is not None and (is_valid is None or is_valid(cached)):
+            return cached
+        os.remove(path)
+
+    print("browser_get_page:", url)
+    driver = _browser_driver()
+    if driver is None:
+        return None
+    try:
+        driver.get(url)
+        time.sleep(wait)
+        content = driver.page_source
+    except Exception as e:
+        print("browser_get_page: failed:", e)
+        browser_close()
+        return None
+    if is_valid is not None and not is_valid(content):
+        print("browser_get_page: unexpected page, not cached:", url)
+        _browser["origin"] = None
+        return None
+    _browser["origin"] = _origin(url)
+
+    create_dir()
+    save_content_to_file(content, path)
+    return content
+
+
+def browser_close():
+    if _browser["driver"] is not None:
+        try:
+            _browser["driver"].quit()
+        except Exception:
+            pass
+    _browser["driver"] = None
+    _browser["origin"] = None
+
+
+def _origin(url):
+    parts = url.split("/")
+    return "/".join(parts[:3])
+
+
+def _browser_driver():
+    if _browser["driver"] is None:
+        try:
+            options = webdriver.ChromeOptions()
+            for argument in ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu",
+                             "--disable-extensions", "window-size=1920,1080",
+                             "--disable-blink-features=AutomationControlled",
+                             "user-agent=" + BROWSER_USER_AGENT]:
+                options.add_argument(argument)
+            options.binary_location = "/usr/bin/google-chrome"
+            driver = webdriver.Chrome(service=Service(ChromeDriverManager().install()), options=options)
+            _browser["driver"] = driver  # set first: browser_close() can always quit it
+            driver.set_page_load_timeout(90)
+            driver.set_script_timeout(180)
+        except Exception as e:
+            print("browser: cannot start Chrome:", e)
+            browser_close()
+            return None
+    return _browser["driver"]
+
+
+def _browser_on(page_url):
+    driver = _browser_driver()
+    if driver is None:
+        return None
+    if _browser["origin"] != _origin(page_url):
+        try:
+            driver.get(page_url)
+            time.sleep(4)
+            _browser["origin"] = _origin(page_url)
+        except Exception as e:
+            print("browser: cannot open", page_url, e)
+            browser_close()
+            return None
+    return driver

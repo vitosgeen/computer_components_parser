@@ -80,11 +80,11 @@ def start_parser_motherboard_support(mbir, mbor, mbtr, mbsr):
 
             mbsr.add_motherboards_support(motherboard_support)
             # set json cache
-        if len(motherboard_support_result) > 0:
+        if len(motherboard_support_result_rows) > 0:
             utils.cache.set_json_cache(key_motherboard_support, motherboard_support_result_rows)
         else:
-            print("motherboard_support_result is empty")
-            exit(0)
+            # not marked as done: the next run tries this board again
+            print("motherboard_support_result is empty:", motherboard_item.link)
 
     return motherboard_support_result
 
@@ -103,7 +103,7 @@ def start_parser_motherboard_support_page(motherboard_overview):
     # make 3 attempts to parse the page
     for i in range(1):
         try:
-            mb = parse_motherboard_support_page_from_api(motherboard_overview)
+            mb = parse_motherboard_support_lists(motherboard_overview)
             if len(mb) > 0:
                 break
         except Exception as e:
@@ -112,6 +112,51 @@ def start_parser_motherboard_support_page(motherboard_overview):
             traceback.print_exception(type(e), e, e.__traceback__)
             sleep(random.randint(1, 3))
     return mb
+
+# support lists from MSI's support panel API: list type in the API -> support type stored.
+# The storage list goes in as "device", like the storage lists of the other manufacturers.
+# "testReport" (links to PDF test reports) is not a parts list and is not collected.
+SUPPORT_API_TYPES = [
+    ("cpu", MotherboardSupport.TYPE_CPU),
+    ("mem", MotherboardSupport.TYPE_MEMORY),
+    ("hdd", MotherboardSupport.TYPE_DEVICE),
+    ("vga", MotherboardSupport.TYPE_VGA),
+]
+SUPPORT_API_URL = "https://www.msi.com/api/v1/product/support/panel?product={}&type={}&page={}&per_page={}"
+SUPPORT_API_PER_PAGE = 20000  # the API answers with all rows on one page
+SUPPORT_API_MAX_PAGES = 50
+
+
+def parse_motherboard_support_lists(motherboard_overview):
+    # the support page's own tabs are not needed: the API tells which lists a board has
+    product = utils.utils.get_part_before_last_from_url(motherboard_overview.text)
+    motherboard_supports = []
+    for api_type, support_type in SUPPORT_API_TYPES:
+        data_rows = []
+        for page in range(1, SUPPORT_API_MAX_PAGES + 1):
+            data_json = parse_motherboard_support_page_from_api_subpage_json(
+                SUPPORT_API_URL.format(product, api_type, page, SUPPORT_API_PER_PAGE))
+            if not parse_motherboard_support_page_from_api_subpage_json_validate(data_json):
+                break
+            # one list per group: the memory list is split by CPU series, kept in "notice"
+            groups = [(name, group) for name, group in data_json["result"]["downloads"].items()
+                      if isinstance(group, dict) and isinstance(group.get("list"), list)]
+            page_rows = 0
+            total = 0
+            for name, group in groups:
+                rows = group["list"]
+                if api_type == "mem":
+                    for row in rows:
+                        row["notice"] = name
+                data_rows += rows
+                page_rows += len(rows)
+                total += int(group.get("total") or 0)
+            if page_rows == 0 or len(data_rows) >= total:
+                break
+        print("msi support:", product, api_type, len(data_rows))
+        motherboard_supports += make_motherboard_support_from_data_rows(data_rows, support_type, motherboard_overview)
+    return motherboard_supports
+
 
 def parse_motherboard_support_page_from_api(motherboard_overview):
     motherboard_supports = []
@@ -421,7 +466,9 @@ def parse_motherboard_support_page_from_api_subpage_json_validate(data_json):
 def parse_motherboard_support_page_from_api_subpage_json(url):
     data_json = {}
     try:
-        content = utils.download.download_file_by_selenium_unvisible(url)
+        # an answer that is not JSON (an error or block page) is not cached
+        content = utils.download.download_file_by_selenium_unvisible(
+            url, is_valid=lambda c: isinstance(utils.download.parse_json_from_content(c), dict))
         if content is None:
             return data_json
         data_json = utils.download.parse_json_from_content(content)

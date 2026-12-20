@@ -52,29 +52,13 @@ def start_parser_motherboard_page(motherboard_item):
     # parse content from overview page find type link_overview, link_technical_spec, link_support
     motherboard_overviews_links = parse_motherboard_overview_links(content, motherboard_item)
     if len(motherboard_overviews_links) == 0:
-        print("Error: msi motherboard overview links not found")
-        exit()
+        print("Error: msi motherboard overview links not found:", motherboard_item.link)
+        return None
     motherboard_overviews += motherboard_overviews_links
-    motherboard_overviews_model = parse_motherboard_model(content, motherboard_item)
-    if len(motherboard_overviews_model) == 0:
-        print("Error: msi motherboard model not found")
-        exit()
-    motherboard_overviews += motherboard_overviews_model
-    motherboard_overviews_name = parse_motherboard_name(content, motherboard_item)
-    if len(motherboard_overviews_name) == 0:
-        print("Error: msi motherboard name not found")
-        exit()
-    motherboard_overviews += motherboard_overviews_name
-    motherboard_overviews_description = parse_motherboard_description(content, motherboard_item)
-    if len(motherboard_overviews_description) == 0:
-        print("Error: msi motherboard description not found")
-        exit()
-    motherboard_overviews += motherboard_overviews_description
-    motherboard_overviews_image = parse_motherboard_image(content, motherboard_item)
-    if len(motherboard_overviews_image) == 0:
-        print("Error: msi motherboard image not found")
-        exit()
-    motherboard_overviews += motherboard_overviews_image
+    motherboard_overviews += parse_motherboard_model(content, motherboard_item)
+    motherboard_overviews += parse_motherboard_name(content, motherboard_item)
+    motherboard_overviews += parse_motherboard_description(content, motherboard_item)
+    motherboard_overviews += parse_motherboard_image(content, motherboard_item)
 
     return motherboard_overviews
 
@@ -111,9 +95,6 @@ def parse_motherboard_overview_links(content, motherboard_item):
             print("parse_motherboard_overview_links: ", type_item, href)
             motherboard_overview.append(MotherboardOverview(0, motherboard_item.id, type_item, href))
 
-    if len(motherboard_overview) == 0:
-        print("Error: msi motherboard overview links not found")
-        exit()
     return motherboard_overview
 
 def parse_motherboard_name(content, motherboard_item):
@@ -129,16 +110,11 @@ def parse_motherboard_name(content, motherboard_item):
             print("Error: msi motherboard name not found (selector: %s)" % selector)
             continue
         for name_element in name_elements:
-            print("parse_motherboard_name: ", name_element.text)
-            # if text contains "logo" that just replace it with one space
-            if "logo" in name_element.text.lower():
-                name_element.text = name_element.text.replace("logo", " ")
-            motherboard_overview.append(MotherboardOverview(0, motherboard_item.id, MotherboardOverview.TYPE_NAME, name_element.text))
+            # some titles carry the word "logo" from an image alt text
+            name = " ".join(name_element.get_text(" ").replace("logo", " ").split())
+            if name:
+                motherboard_overview.append(MotherboardOverview(0, motherboard_item.id, MotherboardOverview.TYPE_NAME, name))
 
-    if len(motherboard_overview) == 0:
-        print("Error: msi motherboard name not found")
-        exit()
-    
     return motherboard_overview
 
 def parse_motherboard_model(content, motherboard_item):
@@ -153,85 +129,83 @@ def parse_motherboard_model(content, motherboard_item):
             print("Error: msi motherboard model not found (selector: %s)" % selector)
             continue
         for model_element in model_elements:
-            motherboard_overview.append(MotherboardOverview(0, motherboard_item.id, MotherboardOverview.TYPE_MODEL, model_element.text))
+            model = " ".join(model_element.get_text(" ").split())
+            if model:
+                motherboard_overview.append(MotherboardOverview(0, motherboard_item.id, MotherboardOverview.TYPE_MODEL, model))
 
     return motherboard_overview
+
+# description: the product's own intro, else its key-feature list (by page generation), else the
+# meta description. Only the first selector that matches is used: the others hold MSI series blurbs,
+# software offers (Norton, AIDA64) and feature texts shared by many boards.
+DESCRIPTION_SELECTORS = [
+    ".kv .msiText",
+    ".foucs__feature li",
+    "#Product .productslist li",
+    "#product.gaming .list-container ul li",
+    "#mbheder .leftbox li",
+]
+DESCRIPTION_FIRST_ONLY = {".kv .msiText"}
+DESCRIPTION_MIN_LENGTH = 40
+
 
 def parse_motherboard_description(content, motherboard_item):
-    description_selectors = [
-        "#product section.kv .msiText",
-        ".story__text",
-        ".textContainer",
-        ".story__box .story__text",
-        ".kv .msiText",
-        ".msi__container p",
-        ".ai__item",
-        ".foucs__feature li",
-        ".KV-main",
-        ".feature-list-item .msiText",
-        "#Product .productslist li",
-        "#product.gaming .list-container ul li",
-        "#mbheder .leftbox li",
-        "#productFeature-section .main-block-content",
-    ]
     soup = BeautifulSoup(content, "html.parser")
     motherboard_overview = []
 
-    for selector in description_selectors:
-        description_elements = soup.select(selector)
-        if len(description_elements) == 0:
-            print("Error: msi motherboard description not found (selector: %s)" % selector)
+    for selector in DESCRIPTION_SELECTORS:
+        texts = []
+        for element in soup.select(selector):
+            text = " ".join(element.get_text(" ").split())
+            if len(text) >= DESCRIPTION_MIN_LENGTH and text not in texts:
+                texts.append(text)
+        if not texts:
             continue
-        for description_element in description_elements:
-            # check length of text
-            if len(description_element.text) < 100:
-                continue
-            motherboard_overview.append(MotherboardOverview(0, motherboard_item.id, MotherboardOverview.TYPE_DESCRIPTION, description_element.text))
-
-    if len(motherboard_overview) == 0 and motherboard_item.link.find("rog") != -1:
+        if selector in DESCRIPTION_FIRST_ONLY:
+            texts = texts[:1]
+        for text in texts:
+            motherboard_overview.append(MotherboardOverview(0, motherboard_item.id, MotherboardOverview.TYPE_DESCRIPTION, text))
         return motherboard_overview
-    if len(motherboard_overview) == 0:
-        print("Error: msi motherboard description not found")
-        exit()
+
+    for meta in ('meta[property="og:description"]', 'meta[name="description"]'):
+        element = soup.select_one(meta)
+        text = " ".join((element.get("content") or "").split()) if element is not None else ""
+        if text:
+            motherboard_overview.append(MotherboardOverview(0, motherboard_item.id, MotherboardOverview.TYPE_DESCRIPTION, text))
+            break
     return motherboard_overview
 
+
+# images: the product gallery (photos of the board), else og:image
+IMAGE_SELECTORS = [
+    "#pd-slideshow img",
+    "#mbheder img.io",
+]
+
+
+def image_url(image_element, page_url):
+    src = image_element.get("srcset") or image_element.get("data-src") or image_element.get("src") or ""
+    src = src.strip().split(",")[0].strip().split(" ")[0]  # first srcset candidate
+    return utils.utils.absolute_url(src, page_url) if src else ""
+
+
 def parse_motherboard_image(content, motherboard_item):
-    image_selectors = [
-        "#product picture img",
-        ".dashBoard__figure img",
-        ".kv img",
-        "#pd-slideshow img",
-        "div.img img",
-        "#Product .slick-track img",
-        "#mbheder img.io",
-        ".main-block-category .main-img img",
-        ".main-block-container .main-block-img img",
-    ]
     soup = BeautifulSoup(content, "html.parser")
     motherboard_overview = []
 
-    for selector in image_selectors:
-        image_elements = soup.select(selector)
-        if len(image_elements) == 0:
-            print("Error: msi motherboard image not found (selector: %s)" % selector)
-            continue
-        for image_element in image_elements:
-            src = ""
-            #if has srcset
-            if image_element.get("srcset") is not None:
-                src = image_element.get("srcset")
-            # if has data-src
-            elif image_element.get("data-src") is not None:
-                src = image_element.get("data-src")
-            # if has src
-            elif image_element.get("src") is not None:
-                src = image_element.get("src")
-            else:
-                continue
+    for selector in IMAGE_SELECTORS:
+        urls = []
+        for image_element in soup.select(selector):
+            url = image_url(image_element, motherboard_item.link)
+            if url and url not in urls:
+                urls.append(url)
+        if urls:
+            for url in urls:
+                motherboard_overview.append(MotherboardOverview(0, motherboard_item.id, MotherboardOverview.TYPE_IMAGE, url))
+            return motherboard_overview
 
-            # if src is started with // add https: to src
-            if src.find("//") == 0:
-                src = "https:" + src
-
-            motherboard_overview.append(MotherboardOverview(0, motherboard_item.id, MotherboardOverview.TYPE_IMAGE, src))
+    element = soup.select_one('meta[property="og:image"]')
+    if element is not None and element.get("content"):
+        url = utils.utils.absolute_url(element["content"].strip(), motherboard_item.link)
+        motherboard_overview.append(MotherboardOverview(0, motherboard_item.id, MotherboardOverview.TYPE_IMAGE, url))
     return motherboard_overview

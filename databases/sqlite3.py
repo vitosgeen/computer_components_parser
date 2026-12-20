@@ -11,7 +11,8 @@ class SQLite3:
     # constructor
     def __init__(self, db_name=DB_NAME):
         self.db_name = db_name
-        self.conn = sqlite3.connect(self.db_name, check_same_thread=False)
+        # wait up to 60 s for a lock another process holds (a backup, the API, a second run) instead of failing after 5 s
+        self.conn = sqlite3.connect(self.db_name, check_same_thread=False, timeout=60)
         self.conn.row_factory = sqlite3.Row
         self.cursor = self.conn.cursor()
 

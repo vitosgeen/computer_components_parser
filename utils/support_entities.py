@@ -10,6 +10,7 @@
 #  - the link tables are replaced as a whole;
 #  - entities no motherboard links to any more are deleted.
 import json
+import html
 import re
 from collections import OrderedDict
 
@@ -27,7 +28,7 @@ def build_support_entities(db):
     supports = db.cursor.execute(
         'SELECT s.id, s.mb_item_id, s.type, s.data, i.category FROM motherboard_supports s '
         'JOIN motherboard_items i ON i.id = s.mb_item_id ORDER BY s.id').fetchall()
-    board_sockets = first_value_by_board(db, 'cpu_socket')
+    board_sockets = {board: socket_name(text) for board, text in first_value_by_board(db, 'cpu_socket').items()}
     board_memory_types = memory_types_by_board(db)
 
     cpus, memories, storages = OrderedDict(), OrderedDict(), OrderedDict()
@@ -87,7 +88,9 @@ def cpu_from_row(data, category, board_socket):
     ASUS QVL   {"Processor": "Core™ i9", "CPU No.": "i9-14900K", "Frequency", "Wattage", "L3", "Core", "Stepping", "Validated since BIOS"}
     ASUS flat  {"CPU": "...", "CPU No.": "Core i5-4440", "Processor": "Core", ... "Validated since BIOS", "Validated since PCB", "Note"}
     ASRock     {"Socket": "1700", "Family": "Core i9", "Number"/"Model": "i9-13900(B0)", "Power", "Core": <code name>,
-                "Frequency", "Cache"/"L2 Cache"/"L3 Cache", "CPU Rev.", "Validated BIOS"}"""
+                "Frequency", "Cache"/"L2 Cache"/"L3 Cache", "CPU Rev.", "Validated BIOS"}
+    MSI        {"Processor": "Ultra 7", "Core Name", "CPU No": "U7-270K Plus", "CPU Speed", "L2", "L3", "Stepping",
+                "Wattage", "GPU", "Result": <BIOS file "7E32v2A0.zip">}"""
     if "Family" in data:
         series = data.get("Family")
         number = data.get("Model") or data.get("Number")
@@ -98,14 +101,31 @@ def cpu_from_row(data, category, board_socket):
         socket = socket_name(data.get("Socket"))
         bios = data.get("Validated BIOS") or data.get("Bootable since BIOS")
         note = None
+    elif "CPU Model" in data:
+        # GIGABYTE {"Vendor": "AMD", "CPU Model": "Ryzen 9 5950X" / "Core i9-11900K" / "Xeon E3-1220v3",
+        #           "Cores/ Thread": "16C/32T", "Frequency", "L2 Cache", "L3 Cache", "Stepping", "Wattage",
+        #           "Since BIOS Version": "F1", "Socket": "AM4" / "1200"}
+        series = None
+        vendor = clean_text(data.get("Vendor"))
+        category = vendor if vendor in ('Intel', 'AMD') else category
+        # "Xeon E3-1220v3" / "E3-1285Lv3": the version as in the other lists ("E3-1285L V3")
+        number = re.sub(r'(?i)(\d[A-Z]?)v(\d)$', r'\1 V\2', clean_text(data.get("CPU Model")) or '')
+        cores = re.match(r'\s*(\d{1,3})\s*C', clean_text(data.get("Cores/ Thread")) or '', re.I)
+        cores = cores.group(1) if cores else None
+        frequency, tdp = data.get("Frequency"), data.get("Wattage")
+        l2, l3 = data.get("L2 Cache"), data.get("L3 Cache")
+        socket = socket_name(data.get("Socket"))
+        bios = data.get("Since BIOS Version")
+        note = None
     else:
         series = data.get("Processor")
-        number = data.get("CPU No.")
+        number = data.get("CPU No.") or data.get("CPU No")
+        number = re.sub(r'^U([3579])-', r'Ultra \1-', clean_text(number) or '')  # MSI "U7-270K Plus"
         cores = data.get("Core")
-        frequency, tdp = data.get("Frequency"), data.get("Wattage")
+        frequency, tdp = data.get("Frequency") or data.get("CPU Speed"), data.get("Wattage")
         l2, l3 = data.get("L2"), data.get("L3")
         socket = socket_name(data.get("Socket"))
-        bios = data.get("Validated since BIOS")
+        bios = data.get("Validated since BIOS") or re.sub(r'(?i)\.zip$', '', str(data.get("Result") or ''))
         note = data.get("Note")
 
     number_clean, stepping = clean_cpu_number(number)
@@ -165,7 +185,7 @@ def cpu_model(series, number):
     # the model number is the last token with a digit; words after it belong to it ("270K PLUS", "9950X3D2 DUAL EDITION")
     index = max([i for i, token in enumerate(tokens) if re.search(r'\d', token)] or [len(tokens) - 1])
     # "i9-13900K" -> "13900K", "Ultra 9-285K" -> "285K" (the series part is not in every list)
-    number_token = re.sub(r'^(I[3579]|(ULTRA)?\d)-', '', tokens[index])
+    number_token = re.sub(r'^(I[3579]|U[3579]|(ULTRA)?\d)-', '', tokens[index])
     prefix_stripped = number_token != tokens[index]
     code = ' '.join([number_token] + tokens[index + 1:])
     # a short bare number ("Athlon II X2 240", "Sempron 140") is only unique with the word before it,
@@ -212,13 +232,21 @@ def brand_name(category, series, number, socket=None):
 
 
 def socket_name(socket):
-    socket = clean_text(socket)
+    """One spelling per socket: "1700" -> LGA1700, "AMD Socket AM4" -> AM4, "sTRX4" -> STRX4."""
+    socket = (clean_text(socket) or '').replace('*', '').strip()
     if not socket:
         return None
-    socket = socket.replace('*', '').strip()
-    if re.fullmatch(r'\d{3,4}', socket):
+    if re.fullmatch(r'\d{4}|775', socket):
         return 'LGA' + socket
-    socket = utils.utils.search_known_socket(socket) or socket.upper().replace(' ', '')
+    # "LGA2011-3" is LGA2011-v3, not the older LGA2011
+    socket = re.sub(r'2011\s*-\s*3\b', '2011-v3', socket)
+    known = utils.utils.search_known_socket(socket)
+    if known is None:
+        name = re.sub(r'^(?:(?:AMD|Intel)\s+)?Socket\s+', '', socket, flags=re.I)
+        if ' ' in name:
+            return socket  # a description ("Intel CPU onboard"), not a socket name
+        known = name.upper()
+    socket = known
     # "TR5" and "sTR5" are the same socket
     return SOCKET_ALIASES.get(socket, socket)
 
@@ -233,7 +261,26 @@ def memory_from_row(data, board_memory_type):
     ASUS    {"Vendors", "Part No.", "Size", "XMP/EXPO", "RAM Speed", "Run Speed", "SS/DS", "Chip Brand", "Timing", "Voltage", "DIMM", "Remark"}
     ASRock  {"Type": "DDR5", "": <vendor>, "RAM Speed", "Supported Speed", "Size", "Module": <part>, "Chip", "SS/DS",
              "XMP": "v", "EXPO": "v", "DIMM Socket Support", "OC", "BIOS": <voltage>, "Note", "notice": <list title>}"""
-    if "Module" in data or ("Part No." not in data and "" in data):
+    if "DDR" in data and "Model" in data:
+        # MSI  {"Vendor", "Model", "DDR": "DDR5", "SPD Speed (MT/s)", "Supported Speed (MT/s)", "Chipset": <chip>,
+        #       "Voltage (V)", "Sided": "SINGLE", "Size (GB)": 24, "1|2|4 DIMM": "<span>&radic;</span> | ...", "notice"}
+        vendor, part = data.get("Vendor"), data.get("Model")
+        size = data.get("Size (GB)")
+        sided = (clean_text(data.get("Sided")) or '').upper()
+        entity_data = {"size": f"{size}GB" if str(size or '').strip().isdigit() else size, "type": data.get("DDR"),
+                       "speed": data.get("SPD Speed (MT/s)"), "ss_ds": {"SINGLE": "SS", "DOUBLE": "DS"}.get(sided, sided),
+                       "chip": data.get("Chipset"), "timing": None, "voltage": data.get("Voltage (V)"), "xmp_expo": None}
+        link = {"run_speed": data.get("Supported Speed (MT/s)"), "dimm": msi_dimm_support(data), "note": data.get("notice")}
+    elif "Module Supplier" in data and "Module P/N." in data:
+        # GIGABYTE {"Speed": "9200", "Module Supplier", "Capacity"/"Density": "24GB", "Rank", "Module P/N.", "SS/DS",
+        #           "Chip Brand", "Timing", "Voltage", "XMP": "v", "EXPO": "", "Native": "6400", "DIMM": "1,2", "notice": <CPU series>}
+        vendor, part = data.get("Module Supplier"), data.get("Module P/N.")
+        xmp = '/'.join(name for name in ('XMP', 'EXPO') if clean_text(data.get(name)))
+        entity_data = {"size": data.get("Capacity") or data.get("Density"), "type": data.get("Type"), "speed": data.get("Speed"),
+                       "ss_ds": data.get("SS/DS"), "chip": data.get("Chip Brand"), "timing": data.get("Timing"),
+                       "voltage": data.get("Voltage"), "xmp_expo": xmp}
+        link = {"run_speed": None, "dimm": data.get("DIMM"), "note": data.get("notice")}
+    elif "Module" in data or ("Part No." not in data and "" in data):
         vendor, part = data.get(""), data.get("Module")
         xmp = '/'.join(name for name in ('XMP', 'EXPO') if clean_text(data.get(name)))
         voltage = data.get("BIOS") if re.fullmatch(r'\d\.\d+', clean_text(data.get("BIOS")) or '') else None
@@ -265,6 +312,16 @@ def memory_from_row(data, board_memory_type):
     return entity, link
 
 
+def msi_dimm_support(data):
+    """MSI {"1|2|4 DIMM": "<span>&radic;</span> | <span>&radic;</span> | <span></span>"} -> "1,2"."""
+    for header, value in data.items():
+        if header.upper().endswith(' DIMM') and '|' in header:
+            counts = [c.strip() for c in header[:-5].split('|')]
+            marks = [clean_text(re.sub(r'<[^>]+>', ' ', html.unescape(part))) for part in str(value or '').split('|')]
+            return ','.join(c for c, mark in zip(counts, marks) if mark) or None
+    return None
+
+
 def memory_size_parts(size):
     """"2x16GB" -> 2 modules of 16 GB, 32 GB; "16GB" -> 1, 16, 16; anything else -> empty."""
     m = re.fullmatch(r'(?:(\d+)x)?(\d+)GB', size or '', re.I)
@@ -289,7 +346,24 @@ def storage_from_row(data):
     """Entity from one device support row, or None. Handles:
     ASUS    {"Device Type": "M.2 SSD", "Type", "Vendor", "Model", "Interface/mode"}
     ASRock  {"Vender", "Size", "Interface", "Length", "Part No."}"""
-    if "Vender" in data:
+    if "PCI-E Architecture" in data or "M.2 Size" in data:
+        # MSI {"Type": "M.2", "Vendor", "Model", "M.2 Size": "2280", "PCI-E Architecture": "Gen4", "Capacity": "1TB"}
+        vendor, model = data.get("Vendor"), data.get("Model")
+        size = clean_text(data.get("Capacity"))
+        generation = clean_text(data.get("PCI-E Architecture"))
+        interface = f"PCIe {generation}" if generation and generation.upper().startswith('GEN') else generation
+        kind = clean_text(data.get("Type"))
+        type = "M.2 SSD" if kind and kind.upper().startswith('M.2') else storage_type(kind)
+    elif "Devices Type" in data:
+        # GIGABYTE {"Devices Type": "M.2 SSD", "Module Supplier", "Interface": "PCIe NVMe", "PCIe Gen": "Gen4x4",
+        #           "Form Factor": "M.2 2280", "Model \\ Module P/N.", "Capacity": "1TB"}
+        vendor = data.get("Module Supplier")
+        model = next((value for key, value in data.items() if key.startswith("Model")), None)
+        generation = clean_text(data.get("PCIe Gen"))
+        interface = f"PCIe {generation}" if generation and generation.upper().startswith('GEN') else clean_text(data.get("Interface"))
+        size = clean_text(data.get("Capacity"))
+        type = storage_type(data.get("Devices Type"))
+    elif "Vender" in data:
         vendor, model = data.get("Vender"), data.get("Part No.")
         interface, size = clean_text(data.get("Interface")), clean_text(data.get("Size"))
         if clean_text(data.get("Length")):
@@ -459,7 +533,7 @@ def build_motherboards(db):
         memory = spec.get('memory', [])
         chipset = chipset_name(spec.get('chipset', [])) or chipset_name([item['title'] or ''])
         # the techspec row, else the CPU text, else the chipset (boards whose manufacturer run never derived it)
-        socket = first(spec.get('cpu_socket')) \
+        socket = socket_name(first(spec.get('cpu_socket'))) \
             or next(filter(None, (utils.utils.search_known_socket(text) for text in spec.get('cpu', []))), None) \
             or (utils.utils.search_socket_by_chipset(chipset) if chipset else None)
         socket = SOCKET_ALIASES.get(socket, socket)
@@ -533,15 +607,19 @@ def memory_type_name(texts):
 
 
 def memory_slots(texts):
-    counts = [int(n) for text in texts for n in re.findall(r'(\d{1,2})\s*x\s*(?:DDR\d\s*)?(?:U-?|SO-?|R-?)?DIMM', text or '', re.I)]
+    counts = [int(n) for text in texts for n in re.findall(r'(\d{1,2})\s*x\s*(?:\d(?:\.\d+)?V\s*)?(?:DDR\d\s*)?(?:(?:U-?|SO-?|R-?)?DIMM|memory\s+slots?)', text or '', re.I)]
     counts += [int(n) for text in texts for n in re.findall(r'Total\s+Slots\s*:\s*(\d{1,2})\b', text or '', re.I)]
+    # MSI: "4x DDR5, Maximum Memory Capacity 256GB"
+    counts += [int(n) for text in texts for n in re.findall(r'^\s*(\d{1,2})\s*x\s*DDR\d\s*(?:,|$)', text or '', re.I)]
     return max(counts) if counts else None
 
 
 def max_memory_gb(texts):
     sizes = []
     for text in texts:
-        for number, unit in re.findall(r'max(?:imum)?\.?\s*(?:capacity of system memory\s*:?|memory size\s*:?|up to)?\s*(\d+(?:\.\d+)?)\s*(GB|TB)',
+        # "Max 64GB", "Maximum Memory Capacity 256GB" (MSI), "memory slots, support up to 128GB" (MSI),
+        # "4 x DDR4 DIMM sockets supporting up to 128 GB" (GIGABYTE)
+        for number, unit in re.findall(r'(?:max(?:imum)?\.?\s*(?:capacity of system memory\s*:?|memory size\s*:?|memory(?:\s+capacity)?\s*:?|up to)?|support(?:s|ing)?\s+up\s+to)\s*(\d+(?:\.\d+)?)\s*(GB|TB)',
                                        text or '', re.I):
             sizes.append(float(number) * (1024 if unit.upper() == 'TB' else 1))
     return int(max(sizes)) if sizes else None

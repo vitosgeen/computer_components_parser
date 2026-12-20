@@ -81,6 +81,24 @@ class MotherboardSupportRepository:
             if motherboard_support_loaded is None:
                 self.add(motherboard_support)
 
+    def add_many_new(self, motherboards_support):
+        # rows not stored yet (same board, type and data), written in one transaction; returns how many were added
+        existing = {}
+        new_rows = []
+        for motherboard_support in motherboards_support:
+            key = (motherboard_support.mb_item_id, motherboard_support.type)
+            if key not in existing:
+                rows = self.db.cursor.execute('SELECT data FROM motherboard_supports WHERE mb_item_id = ? AND type = ?', key)
+                existing[key] = {row[0] for row in rows.fetchall()}
+            if motherboard_support.data in existing[key]:
+                continue
+            existing[key].add(motherboard_support.data)
+            new_rows.append((motherboard_support.mb_item_id, motherboard_support.type, motherboard_support.data))
+        if new_rows:
+            self.db.cursor.executemany('INSERT INTO motherboard_supports (mb_item_id, type, data) VALUES (?, ?, ?)', new_rows)
+            self.db.conn.commit()
+        return len(new_rows)
+
     def get_all_motherboards_support_by_ids(self, ids):
         placeholders = ','.join('?' for _ in ids)
         rows = self.db.cursor.execute('SELECT * FROM motherboard_supports WHERE mb_item_id IN (%s)' % placeholders, ids)

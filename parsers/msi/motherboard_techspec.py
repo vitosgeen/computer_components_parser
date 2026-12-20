@@ -7,6 +7,8 @@ from models.motherboard_overview import MotherboardOverview
 from models.motherboard_techspec import MotherboardTechSpec
 import utils
 import utils.download
+import utils.support_entities
+import utils.utils
 
 def start_parser_motherboard_techspec(mbir, mbor):
     # get all msi motherboard items from db
@@ -37,9 +39,8 @@ def start_parser_motherboard_techspec(mbir, mbor):
                 continue
             motherboard_techspecs = start_parser_motherboard_techspec_page(motherboard_overview)
             # print("motherboard_techspecs: ", motherboard_techspecs)
-            if motherboard_techspecs is None:
-                print("Error: msi motherboard techspec not found")
-                exit(0)
+            if not motherboard_techspecs:
+                print("Error: msi motherboard techspec not found:", motherboard_overview.text)
                 continue
             for motherboard_techspec in motherboard_techspecs:
                 motherboard_techspec.mb_item_id = motherboard_item.id
@@ -58,52 +59,177 @@ def start_parser_motherboard_techspec_page(motherboard_overview):
     
     print("start_parser_motherboard_techspec_page: ", motherboard_overview.text)
     # get content from overview page like motherboard_overview.text
-    content = utils.download.download_file_by_selenium_unvisible(motherboard_overview.text)
+    content = utils.download.download_file_by_selenium_unvisible(motherboard_overview.text, is_valid=is_techspec_page)
     if content is None:
         return
 
     # parse content from overview page find type link_overview, link_technical_spec, link_support
     return parse_motherboard_techspec_page(content, motherboard_overview)
 
-def parse_motherboard_techspec_page(content, motherboard_overview):
-    motherboard_techspecs = []
-    
-    motherboard_techspec = parse_motherboard_techspec_name(content, motherboard_overview)
-    motherboard_techspecs.append(motherboard_techspec)
-    if motherboard_techspec is None:
-        print("Error: msi motherboard techspec name not found")
-        exit(0)
+def is_techspec_page(content):
+    # complete pages have 15-30 titled rows; one saved before it finished loading had 3
+    return len(BeautifulSoup(content, 'html.parser').select('.content__row .cellTitle')) >= MIN_TECHSPEC_ROWS
 
-    motherboard_techspecs_rows = parse_motherboard_techspec_rows(content, motherboard_overview)
-    # if motherboard_techspecs_rows length is 0, return
-    if len(motherboard_techspecs_rows) == 0:
-        print("Error: msi motherboard techspec rows not found")
-        print("motherboard_techspecs_rows: ", motherboard_techspecs_rows)
-        exit(0)
-    motherboard_techspecs += motherboard_techspecs_rows
-    
+def parse_motherboard_techspec_page(content, motherboard_overview):
+    # the specification page (2026 layout): a title, a product image and rows of
+    # .content__row > .cellTitle / .cellContent. Boards from about 2020 and older show a short
+    # summary there and keep the old detailed table (.table-specifications) in a hidden row.
+    soup = BeautifulSoup(content, 'html.parser')
+    mb_item_id = motherboard_overview.mb_item_id
+    motherboard_techspecs = []
+
+    name = parse_motherboard_techspec_name(content, motherboard_overview)
+    if name is not None:
+        motherboard_techspecs.append(name)
+
+    image = soup.select_one('img.specInfo__head__imageWrapper--image')
+    if image is not None and image.get('src'):
+        motherboard_techspecs.append(new_techspec(mb_item_id, MotherboardTechSpec.TYPE_IMAGE,
+                                                  utils.utils.absolute_url(image['src'], motherboard_overview.text)))
+
+    legacy_rows = [row for row in soup.select('.table-specifications div.row') if row.select_one('h2')]
+    if legacy_rows:
+        motherboard_techspecs += parse_motherboard_techspec_rows_legacy(legacy_rows, mb_item_id)
+        motherboard_techspecs += parse_motherboard_techspec_rows_summary(soup, mb_item_id)
+    elif any(title.get_text(strip=True).lower() == 'socket' for title in soup.select('.content__row .cellTitle')):
+        # summary only (no detailed table): short values that need their row title
+        motherboard_techspecs += parse_motherboard_techspec_rows_summary(soup, mb_item_id, all_rows=True)
+    else:
+        motherboard_techspecs += parse_motherboard_techspec_rows_cells(soup, mb_item_id)
+
+    if len(motherboard_techspecs) <= 2:
+        print("Error: msi motherboard techspec rows not found:", motherboard_overview.text)
+        return None
     return motherboard_techspecs
 
-def parse_motherboard_techspec_rows(content, motherboard_overview):
-    soup = BeautifulSoup(content, 'html.parser')
-    selectors = [
-        '#spec-basic table tr',
-        '#spec-detail .table-specifications div.row',
-    ]
+
+MIN_TECHSPEC_ROWS = 10
+
+# row title (lowercase) -> techspec type; the first keyword found wins, so the specific ones go first
+TITLE_TYPES = [
+    ('socket', MotherboardTechSpec.TYPE_CPU_SOCKET),
+    ('product name', MotherboardTechSpec.TYPE_MODEL),
+    ('cpu support', MotherboardTechSpec.TYPE_OTHER),  # old summary row: holds operating system notes
+    ('processor', MotherboardTechSpec.TYPE_CPU),
+    ('cpu', MotherboardTechSpec.TYPE_CPU),
+    ('chipset', MotherboardTechSpec.TYPE_CHIPSET),
+    ('dimm', MotherboardTechSpec.TYPE_MEMORY),
+    ('memory', MotherboardTechSpec.TYPE_MEMORY),
+    ('graphics', MotherboardTechSpec.TYPE_GRAPHICS),
+    ('hdmi', MotherboardTechSpec.TYPE_GRAPHICS),
+    ('displayport', MotherboardTechSpec.TYPE_GRAPHICS),
+    ('dvi', MotherboardTechSpec.TYPE_GRAPHICS),
+    ('vga', MotherboardTechSpec.TYPE_GRAPHICS),
+    ('directx', MotherboardTechSpec.TYPE_GRAPHICS),
+    ('m.2', MotherboardTechSpec.TYPE_STORAGE),
+    ('sata', MotherboardTechSpec.TYPE_STORAGE),
+    ('storage', MotherboardTechSpec.TYPE_STORAGE),
+    ('raid', MotherboardTechSpec.TYPE_OTHER),
+    ('thunderbolt', MotherboardTechSpec.TYPE_OTHER),
+    ('internal', MotherboardTechSpec.TYPE_INTERNAL_I_O_PORTS),
+    ('connector', MotherboardTechSpec.TYPE_INTERNAL_I_O_PORTS),
+    ('back panel', MotherboardTechSpec.TYPE_BACK_PANEL_PORTS),
+    ('usb', MotherboardTechSpec.TYPE_USB),
+    ('audio', MotherboardTechSpec.TYPE_AUDIO),
+    ('wireless', MotherboardTechSpec.TYPE_LAN),
+    ('lan', MotherboardTechSpec.TYPE_LAN),
+    ('pci', MotherboardTechSpec.TYPE_EXPANSION_SLOTS),
+    ('slot', MotherboardTechSpec.TYPE_EXPANSION_SLOTS),
+    ('bios', MotherboardTechSpec.TYPE_BIOS),
+    ('operating system', MotherboardTechSpec.TYPE_OPERATING_SYSTEM),
+    ('box content', MotherboardTechSpec.TYPE_ACCESSORIES),
+    ('accessor', MotherboardTechSpec.TYPE_ACCESSORIES),
+    ('pcb', MotherboardTechSpec.TYPE_FORM_FACTOR),
+    ('dimension', MotherboardTechSpec.TYPE_FORM_FACTOR),
+    ('form factor', MotherboardTechSpec.TYPE_FORM_FACTOR),
+    ('manageab', MotherboardTechSpec.TYPE_MANAGEABILITY),
+    ('feature', MotherboardTechSpec.TYPE_SPECIAL_FEATURES),
+    ('led', MotherboardTechSpec.TYPE_SPECIAL_FEATURES),
+]
+
+
+def techspec_type(title):
+    title = title.lower()
+    for keyword, type in TITLE_TYPES:
+        if keyword in title:
+            return type
+    return MotherboardTechSpec.TYPE_OTHER
+
+
+def new_techspec(mb_item_id, type, text):
+    if type == MotherboardTechSpec.TYPE_CPU_SOCKET:
+        text = utils.support_entities.socket_name(text) or text  # MSI writes "1700", "AMD Socket AM4"
+    return MotherboardTechSpec(id=None, mb_item_id=mb_item_id, type=type, text=text, updated_at=None)
+
+
+def element_lines(element):
+    # text of an element split at <br>, whitespace collapsed, empty lines dropped
+    html = str(element).replace('<br/>', '|||||').replace('<br>', '|||||')
+    text = BeautifulSoup(html, 'html.parser').get_text(' ')
+    return [line for line in (' '.join(part.split()) for part in text.split('|||||')) if line]
+
+
+def parse_motherboard_techspec_rows_cells(soup, mb_item_id):
+    # current layout: one value block per row, lines separated by <br>
     motherboard_techspecs = []
-    for index, selector in enumerate(selectors):
-        items = soup.select(selector)
-        if len(items) == 0:
-            print("Error: msi motherboard techspec rows not found (selector: %s)" % selector)
-            # exit()
+    for row in soup.select('.content__row'):
+        title = row.select_one('.cellTitle')
+        content = row.select_one('.cellContent')
+        if title is None or content is None:
             continue
-        if index == 0:
-            return parse_motherboard_techspec_rows_1(items, motherboard_overview)
-        elif index == 1:
-            return parse_motherboard_techspec_rows_2(items, motherboard_overview)
-        elif index == 2:
-            return parse_motherboard_techspec_rows_3(items, motherboard_overview)
-        
+        type = techspec_type(title.get_text(' ', strip=True))
+        for value in content.find_all('div', recursive=False):
+            if 'cellContent__title' in (value.get('class') or []):
+                continue
+            for line in element_lines(value):
+                motherboard_techspecs.append(new_techspec(mb_item_id, type, line))
+    return motherboard_techspecs
+
+
+def parse_motherboard_techspec_rows_legacy(rows, mb_item_id):
+    # old detailed table: h2 title, values in li / p
+    motherboard_techspecs = []
+    for row in rows:
+        type = techspec_type(row.select_one('h2').get_text(' ', strip=True))
+        seen = set()
+        for element in row.select('ul li, ol li, p'):
+            if element.find_parent(['li', 'p']) is not None:
+                continue  # nested in a value already taken
+            for line in element_lines(element):
+                if line in seen or line.lower().startswith('see supported'):
+                    continue
+                seen.add(line)
+                motherboard_techspecs.append(new_techspec(mb_item_id, type, line))
+    return motherboard_techspecs
+
+
+def parse_motherboard_techspec_rows_summary(soup, mb_item_id, all_rows=False):
+    # old summary rows. Next to the detailed table only the values it lacks; with all_rows (no
+    # detailed table) every row, as "Title: value" where the value alone means nothing ("4", "Y")
+    motherboard_techspecs = []
+    for row in soup.select('.content__row'):
+        title = row.select_one('.cellTitle')
+        content = row.select_one('.cellContent')
+        if title is None or content is None:
+            continue
+        title = title.get_text(' ', strip=True)
+        value = ' '.join(lines for value in content.find_all('div', recursive=False)
+                         if 'cellContent__title' not in (value.get('class') or [])
+                         for lines in element_lines(value))
+        if not value:
+            continue
+        if title.lower() == 'socket':
+            motherboard_techspecs.append(new_techspec(mb_item_id, MotherboardTechSpec.TYPE_CPU_SOCKET, value))
+        elif title.lower() == 'dimm slots' and value.isdigit():
+            motherboard_techspecs.append(new_techspec(mb_item_id, MotherboardTechSpec.TYPE_MEMORY, value + 'x DIMM'))
+        elif title.lower().startswith('max memory') and value.isdigit():
+            motherboard_techspecs.append(new_techspec(mb_item_id, MotherboardTechSpec.TYPE_MEMORY, 'Max Memory ' + value + 'GB'))
+        elif title.lower() == 'form factor':
+            motherboard_techspecs.append(new_techspec(mb_item_id, MotherboardTechSpec.TYPE_FORM_FACTOR, value))
+        elif all_rows and title.lower() == 'chipset':
+            motherboard_techspecs.append(new_techspec(mb_item_id, MotherboardTechSpec.TYPE_CHIPSET, value))
+        elif all_rows:
+            motherboard_techspecs.append(new_techspec(mb_item_id, techspec_type(title), title + ': ' + value))
     return motherboard_techspecs
 
 def parse_motherboard_techspec_rows_2(items, motherboard_overview):
@@ -436,16 +562,15 @@ def parse_motherboard_techspec_rows_1(items, motherboard_overview):
 
 def parse_motherboard_techspec_name(content, motherboard_overview):
     selectors = [
+        'h1.specInfo__head__title',
         '#product h3',
     ]
     soup = BeautifulSoup(content, 'html.parser')
     for selector in selectors:            
         name = soup.select_one(selector)
         if name is None:
-            print("Error: msi motherboard techspec name not found (selector: %s)" % selector)
-            # exit()
             continue
-        name = name.text
+        name = ' '.join(name.get_text(' ').split())
         motherboard_techspec = MotherboardTechSpec(
             id=None,
             mb_item_id=motherboard_overview.mb_item_id,

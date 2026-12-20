@@ -1,11 +1,13 @@
 from flask import Flask, Response, jsonify, request
 from flask_jwt_extended import JWTManager, create_access_token, jwt_required, get_jwt_identity
 
-import routes.entity_routes
 
 
 def with_entity_routes(spec):
-    # the part entity endpoints are described next to their routes
+    # the part entity endpoints are described next to their routes. Imported here, not at the top:
+    # this module is also imported by the parser (main.py), where the API's own modules ("routes",
+    # "services") are not on the import path; /openapi.json is only served by api/main.py, where they are.
+    import routes.entity_routes
     paths, schemas = routes.entity_routes.openapi_paths()
     spec['paths'].update(paths)
     spec['components']['schemas'].update(schemas)

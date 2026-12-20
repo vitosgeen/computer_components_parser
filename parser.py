@@ -158,6 +158,7 @@ def start_parser(manufacture, db):
     # derive sockets the techspec pages did not state
     normalize_stored_techspecs(db, manufacture.upper())
     normalize_stored_overviews(db, manufacture.upper())
+    normalize_stored_sockets(db, manufacture.upper())
     fix_conflicting_sockets(db, mbtr, manufacture.upper())
     add_missing_sockets(mbir, mbtr, manufacture.upper())
     # cpus / memories / storage_devices and their links to motherboards, for the export;
@@ -222,6 +223,27 @@ def normalize_stored_techspecs(db, manufacture):
     db.conn.commit()
     print(f"normalize_stored_techspecs: {manufacture}: {updated} rows trimmed, {deleted} duplicates removed")
 
+def normalize_stored_sockets(db, manufacture):
+    """One spelling per socket ("1700" -> "LGA1700", "AMD Socket AM4" -> "AM4"); rows that become equal are deleted."""
+    rows = db.cursor.execute(
+        'SELECT t.id, t.mb_item_id, t.text FROM motherboard_techspecs t JOIN motherboard_items i ON i.id = t.mb_item_id '
+        'WHERE i.manufacturer = ? AND t.type = ? ORDER BY t.id', (manufacture, MotherboardTechSpec.TYPE_CPU_SOCKET)).fetchall()
+    updated = deleted = 0
+    for row in rows:
+        text = utils.support_entities.socket_name(row['text'])
+        if text is None or text == row['text']:
+            continue
+        exists = db.cursor.execute('SELECT id FROM motherboard_techspecs WHERE mb_item_id = ? AND type = ? AND text = ?',
+                                   (row['mb_item_id'], MotherboardTechSpec.TYPE_CPU_SOCKET, text)).fetchone()
+        if exists:
+            db.cursor.execute('DELETE FROM motherboard_techspecs WHERE id = ?', (row['id'],))
+            deleted += 1
+        else:
+            db.cursor.execute('UPDATE motherboard_techspecs SET text = ? WHERE id = ?', (text, row['id']))
+            updated += 1
+    db.conn.commit()
+    print(f"normalize_stored_sockets: {manufacture}: {updated} sockets renamed, {deleted} duplicates removed")
+
 def normalize_stored_overviews(db, manufacture):
     """Image URLs stored by older code without a protocol ("//host/a.png", "/websites/a.png") are made absolute,
     the relative ones against the board page they came from."""
@@ -254,7 +276,7 @@ def fix_conflicting_sockets(db, mbtr, manufacture):
     fixed = 0
     for board in boards:
         mb_item_id = board['mb_item_id']
-        sockets = {utils.utils.search_known_socket(row.text or '') for row in mbtr.getTechSpecsByMbItemIdType(mb_item_id, MotherboardTechSpec.TYPE_CPU)}
+        sockets = {utils.support_entities.socket_name(utils.utils.search_known_socket(row.text or '')) for row in mbtr.getTechSpecsByMbItemIdType(mb_item_id, MotherboardTechSpec.TYPE_CPU)}
         sockets.discard(None)
         # only when the CPU text names exactly one socket; otherwise the rows are left for a person to check
         if len(sockets) != 1:
@@ -278,7 +300,7 @@ def add_missing_sockets(mbir, mbtr, manufacture):
             continue
         socket = None
         for row in mbtr.getTechSpecsByMbItemIdType(motherboard_item.id, MotherboardTechSpec.TYPE_CPU):
-            socket = utils.utils.search_known_socket(row.text or '')
+            socket = utils.support_entities.socket_name(utils.utils.search_known_socket(row.text or ''))
             if socket is not None:
                 break
         if socket is None:
