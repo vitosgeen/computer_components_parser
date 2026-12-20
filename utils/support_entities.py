@@ -30,7 +30,10 @@ def build_support_entities(db):
         'SELECT s.id, s.mb_item_id, s.type, s.data, i.category FROM motherboard_supports s '
         'JOIN motherboard_items i ON i.id = s.mb_item_id ORDER BY s.id')
     board_sockets = {board: socket_name(text) for board, text in first_value_by_board(db, 'cpu_socket').items()}
-    board_memory_types = memory_types_by_board(db)
+    # boards without memory techspecs (EVGA): the type their socket has
+    described = boards_with_memory_techspec(db)
+    board_memory_types = {board: SOCKET_MEMORY_TYPES.get(socket) for board, socket in board_sockets.items() if board not in described}
+    board_memory_types.update(memory_types_by_board(db))
 
     cpus, memories, storages = OrderedDict(), OrderedDict(), OrderedDict()
     cpu_links, memory_links, storage_links = {}, {}, {}
@@ -118,6 +121,35 @@ def cpu_from_row(data, category, board_socket):
         socket = socket_name(data.get("Socket"))
         bios = data.get("Since BIOS Version")
         note = None
+    elif "Processor Model" in data:
+        # BIOSTAR {"Socket": "AM5" / "1851", "Processor": "Ryzen 9" / "Intel Core i9 Processor", "Processor Model": "9950X" / "11900K",
+        #          "Frequency", "GPU Frequency", "Core Name", "Watts", "Since BIOS Version": "X87AE916.BST"}
+        series = re.sub(r'(?i)^(?:Intel|AMD)\b\s*|\s*\([^)]*\)|\s*\bProcessors?$', '', clean_text(data.get("Processor")) or '').strip()
+        number = clean_text(data.get("Processor Model")) or ''
+        family = re.search(r'(?i)\b(?:Core (i[3579])|Core (Ultra [3579]))$', series)
+        if family and re.match(r'\d', number):
+            number = f"{family.group(1) or family.group(2)}-{number}"  # "i9-11900K", "Ultra 9-285K", as in the other lists
+        apu = re.fullmatch(r'(?i)Bristol (A\d{1,2})', series)
+        if apu:
+            series = number = f"{apu.group(1)}-{number}"  # "Bristol A12" + "9800E" -> "A12-9800E"
+        cores, l2, l3, note = None, None, None, None
+        frequency, tdp = data.get("Frequency"), data.get("Watts")
+        socket = socket_name(data.get("Socket"))
+        bios = data.get("Since BIOS Version")
+    elif "Part Number" in data:
+        # EVGA {"Part Number": "Core i9 10900KF" / "Ryzen 9 5950X" / "Xeon E5-1620 V3" / "G4400T", "Core Count": "10 Cores + HT",
+        #       "Frequency": "3.70 GHz", "PCI-E Lanes": "16", "BIOS": "1.19**", "notice": "Comet Lake-S"}
+        text = re.sub(r'\bXEON\b', 'Xeon', clean_text(data.get("Part Number")) or '')
+        name = re.fullmatch(r'(Core i[3579]|Ryzen [3579]|Xeon|Pentium|Celeron)[ -](.+)', text)
+        series, number = name.groups() if name else (None, text)
+        if series and series.startswith('Core i'):
+            number = f"{series[5:]}-{number}"  # "i9-10900KF", as in the other lists
+        # "8+16 Cores (32 Threads)": performance and efficient ones
+        count = re.match(r'(\d+)(?:\+(\d+))? Cores', clean_text(data.get("Core Count")) or '')
+        cores = int(count.group(1)) + int(count.group(2) or 0) if count else None
+        frequency, tdp = re.sub(r'\s*P-Core$', '', clean_text(data.get("Frequency")) or ''), None
+        l2, l3, socket, note = None, None, None, None
+        bios = (clean_text(data.get("BIOS")) or '').rstrip('*')  # the asterisks refer to notes under the table
     else:
         series = data.get("Processor")
         number = data.get("CPU No.") or data.get("CPU No")
@@ -281,6 +313,28 @@ def memory_from_row(data, board_memory_type):
                        "ss_ds": data.get("SS/DS"), "chip": data.get("Chip Brand"), "timing": data.get("Timing"),
                        "voltage": data.get("Voltage"), "xmp_expo": xmp}
         link = {"run_speed": None, "dimm": data.get("DIMM"), "note": data.get("notice")}
+    elif "Part NO." in data:
+        # BIOSTAR {"Brand", "Part NO.", "Size": "16G", "XMP/EXPO Support": "XMP" / "N/A", "Type": "DDR5 5200",
+        #          "Support Frequency": "5200", "SS/DS", "DIMM": "1,2"}; older lists have only the brand, part, size and type
+        vendor, part = data.get("Brand"), data.get("Part NO.")
+        type_speed = re.match(r'(?i)\s*(DDR\d)\D*(\d{3,5})?', clean_text(data.get("Type")) or '')
+        xmp = clean_text(data.get("XMP/EXPO Support")) or ''
+        entity_data = {"size": re.sub(r'(?i)(\d)\s*G$', r'\1GB', clean_text(data.get("Size")) or ''),
+                       "type": type_speed.group(1).upper() if type_speed else None,
+                       "speed": type_speed.group(2) if type_speed else None, "ss_ds": data.get("SS/DS"), "chip": None,
+                       "timing": None, "voltage": None, "xmp_expo": xmp if re.search(r'XMP|EXPO', xmp, re.I) else None}
+        link = {"run_speed": data.get("Support Frequency"), "dimm": data.get("DIMM"), "note": None}
+    elif "DIMM Size (Gb)" in data:
+        # EVGA {"Vendor", "Part Number": "*CMK64GX4M2D3000C16", "DIMM Size (Gb)": "32G" / "8", "Total Size (Gb)": "64G",
+        #       "Frequency": "3000 MHz", "Timing", "Voltage", "DIMM": "1+2", "BIOS", "CPU": "SKX"}
+        vendor, part = data.get("Vendor"), (clean_text(data.get("Part Number")) or '').lstrip('*')
+        speed = re.match(r'\d+', clean_text(data.get("Frequency")) or '')
+        voltage = clean_text(data.get("Voltage"))
+        entity_data = {"size": re.sub(r'(?i)^(\d+)\s*G?B?$', r'\1GB', clean_text(data.get("DIMM Size (Gb)")) or ''),
+                       "type": board_memory_type or evga_memory_type(speed, voltage), "speed": speed.group(0) if speed else None, "ss_ds": None, "chip": None,
+                       "timing": data.get("Timing"), "voltage": voltage, "xmp_expo": None}
+        link = {"run_speed": None, "dimm": evga_dimm_count(data),
+                "note": ' '.join(filter(None, [clean_text(data.get("notice")), clean_text(data.get("CPU"))]))}
     elif "Module" in data or ("Part No." not in data and "" in data):
         vendor, part = data.get(""), data.get("Module")
         xmp = '/'.join(name for name in ('XMP', 'EXPO') if clean_text(data.get(name)))
@@ -321,6 +375,29 @@ def msi_dimm_support(data):
             marks = [clean_text(re.sub(r'<[^>]+>', ' ', html.unescape(part))) for part in str(value or '').split('|')]
             return ','.join(c for c, mark in zip(counts, marks) if mark) or None
     return None
+
+
+def evga_memory_type(speed, voltage):
+    """Only for boards whose type is not known (LGA1151 had DDR3 and DDR4 boards); the lists do not name it. DDR3 ends below 3200 and needs at least 1.5V from 2133 up; otherwise the board's type is used."""
+    speed = int(speed.group(0)) if speed else 0
+    volts = re.match(r'\d+(?:\.\d+)?', voltage or '')
+    if speed >= 3200 or (speed >= 2133 and volts and float(volts.group(0)) < 1.5):
+        return 'DDR4'
+    return None
+
+
+def evga_dimm_count(data):
+    """How many modules were tested. "DIMM" names the slots ("2+4", "1~4", "1-8"), the sizes give the count too;
+    None when the two disagree. An asterisk at the part number: tested with both 2 and 4 modules."""
+    if (clean_text(data.get("Part Number")) or '').startswith('*'):
+        return '2,4'
+    slots = clean_text(data.get("DIMM")) or ''
+    ends = re.fullmatch(r'(\d+)\s*[-~]\s*(\d+)', slots)
+    count = int(ends.group(2)) - int(ends.group(1)) + 1 if ends else len(re.findall(r'\d+', slots))
+    size, total = (re.match(r'\d+', clean_text(data.get(column)) or '') for column in ("DIMM Size (Gb)", "Total Size (Gb)"))
+    if not count or not size or not total or int(size.group(0)) * count != int(total.group(0)):
+        return None
+    return str(count)
 
 
 def memory_size_parts(size):
@@ -364,6 +441,18 @@ def storage_from_row(data):
         interface = f"PCIe {generation}" if generation and generation.upper().startswith('GEN') else clean_text(data.get("Interface"))
         size = clean_text(data.get("Capacity"))
         type = storage_type(data.get("Devices Type"))
+    elif "Brand" in data:
+        # BIOSTAR {"Brand": "WD", "Model": "Blue SN5000", "Size": "4TB", "Interface": "PCIe NVMe", "Length": "2280", "Note"}
+        vendor, model = data.get("Brand"), clean_text(data.get("Model"))
+        # older lists: {"Brand", "Model", "Size", "Type": "SATA", "notice": "M.2 SSD"}
+        interface, size = clean_text(data.get("Interface") or data.get("Type")), clean_text(data.get("Size"))
+        # a series name, the same for every capacity
+        if model and size and size.upper() not in model.upper():
+            model = f"{model} {size}"
+        if data.get("notice") or re.search(r'\d{4}', clean_text(data.get("Length")) or '') or 'NVME' in (interface or '').upper():
+            type = "M.2 SSD"
+        else:
+            type = "SATA SSD" if 'SATA' in (interface or '').upper() else None
     elif "Vender" in data:
         vendor, model = data.get("Vender"), data.get("Part No.")
         interface, size = clean_text(data.get("Interface")), clean_text(data.get("Size"))
@@ -411,6 +500,10 @@ def memory_types_by_board(db):
         for ddr in re.findall(r'\bDDR\s?([345])\b', row['text'] or '', re.I):
             found.setdefault(row['mb_item_id'], set()).add('DDR' + ddr)
     return {mb_item_id: types.pop() for mb_item_id, types in found.items() if len(types) == 1}
+
+
+def boards_with_memory_techspec(db):
+    return {row['mb_item_id'] for row in db.cursor.execute("SELECT DISTINCT mb_item_id FROM motherboard_techspecs WHERE type = 'memory'")}
 
 
 # ---------- saving ----------
@@ -512,7 +605,7 @@ FORM_FACTOR_SIZES = [((30.5, 24.4), 'ATX'), ((24.4, 24.4), 'Micro ATX'), ((17.0,
 
 # sockets whose boards all take one memory type (LGA1700 and older Intel sockets had DDR4 and DDR5 / DDR3 and DDR4 boards)
 SOCKET_MEMORY_TYPES = {'AM4': 'DDR4', 'AM5': 'DDR5', 'LGA1851': 'DDR5', 'STR5': 'DDR5', 'SWRX8': 'DDR4', 'STRX4': 'DDR4',
-                       'TR4': 'DDR4', 'LGA4677': 'DDR5', 'LGA2066': 'DDR4', 'LGA2011-V3': 'DDR4', 'LGA1200': 'DDR4',
+                       'TR4': 'DDR4', 'LGA1150': 'DDR3', 'LGA4677': 'DDR5', 'LGA2066': 'DDR4', 'LGA2011-V3': 'DDR4', 'LGA1200': 'DDR4',
                        'LGA3647': 'DDR4'}
 
 
@@ -528,6 +621,7 @@ def build_motherboards(db):
                                  "WHERE type IN ('name', 'model', 'image') ORDER BY id"):
         overviews.setdefault(row['mb_item_id'], {}).setdefault(row['type'], []).append(row['text'] or '')
 
+    listed_memory_types = memory_types_by_list(db)
     boards = []
     for item in db.cursor.execute('SELECT id, title, link, price, category, manufacturer FROM motherboard_items ORDER BY id').fetchall():
         spec, overview = specs.get(item['id'], {}), overviews.get(item['id'], {})
@@ -547,7 +641,7 @@ def build_motherboards(db):
             "socket": socket,
             "chipset": chipset,
             "form_factor": form_factor_name(spec.get('form_factor', [])),
-            "memory_type": memory_type_name(memory) or SOCKET_MEMORY_TYPES.get(socket),
+            "memory_type": memory_type_name(memory) or SOCKET_MEMORY_TYPES.get(socket) or listed_memory_types.get(item['id']),
             "memory_slots": memory_slots(memory),
             "max_memory_gb": max_memory_gb(memory),
             "image": full_image_url(first(spec.get('image')) or first(overview.get('image'))),
@@ -565,6 +659,13 @@ def build_motherboards(db):
         [[board['id']] + [board[field] for field in MOTHERBOARD_FIELDS] for board in boards])
     db.cursor.execute('DELETE FROM motherboards WHERE id NOT IN (SELECT id FROM motherboard_items)')
     return len(boards)
+
+
+def memory_types_by_list(db):
+    """The type of the board's supported memories (their links are saved before the boards); none when the list mixes types."""
+    return {row['mb_item_id']: row['type'] for row in db.cursor.execute(
+        'SELECT l.mb_item_id, MIN(m.type) AS type FROM motherboard_memory l JOIN memories m ON m.id = l.memory_id '
+        'WHERE m.type IS NOT NULL GROUP BY l.mb_item_id HAVING COUNT(DISTINCT m.type) = 1')}
 
 
 def chipset_name(texts):
@@ -619,8 +720,8 @@ def max_memory_gb(texts):
     sizes = []
     for text in texts:
         # "Max 64GB", "Maximum Memory Capacity 256GB" (MSI), "memory slots, support up to 128GB" (MSI),
-        # "4 x DDR4 DIMM sockets supporting up to 128 GB" (GIGABYTE)
-        for number, unit in re.findall(r'(?:max(?:imum)?\.?\s*(?:capacity of system memory\s*:?|memory size\s*:?|memory(?:\s+capacity)?\s*:?|up to)?|support(?:s|ing)?\s+up\s+to)\s*(\d+(?:\.\d+)?)\s*(GB|TB)',
+        # "4 x DDR4 DIMM sockets supporting up to 128 GB", "Max. Capacity 256 GB" (GIGABYTE)
+        for number, unit in re.findall(r'(?:max(?:imum)?\.?\s*(?:capacity of system memory\s*:?|memory size\s*:?|memory(?:\s+capacity)?\s*:?|capacity\s*:?|up to)?|support(?:s|ing)?\s+up\s+to)\s*(\d+(?:\.\d+)?)\s*(GB|TB)',
                                        text or '', re.I):
             sizes.append(float(number) * (1024 if unit.upper() == 'TB' else 1))
     return int(max(sizes)) if sizes else None

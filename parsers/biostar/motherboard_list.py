@@ -1,31 +1,19 @@
-import os
 import random
 from bs4 import BeautifulSoup
-import certifi
 
 from models.motherboard_item import MotherboardItem
 from models.manufacturer import Manufacturer
 import utils
 import utils.download
 
-# TODO: fix TLS Warnings
-
 start_url = "https://www.biostar.com.tw/app/en/mb/index.php"
 category_url = "https://www.biostar.com.tw/app/en/mb/_product_list.php"
-certificate_file = "biostar_cacert.pem"
 
 def start_parser_moterboard_list():
     motherboards_items = [] # MotherboardItem[]
 
-    current_dir = os.path.dirname(os.path.realpath(__file__))
-    certificate_path = current_dir + "/../../certificates/" + certificate_file
-
-    # check if certificate file exists
-    if not os.path.exists(certificate_path):
-        certificate_path = certifi.where()
-
     # download start_url
-    content = utils.download.download_file(start_url, verify=False)
+    content = utils.download.download_file(start_url)
     if content is None:
         print("Failed to download Biostar start page")
         return motherboards_items
@@ -41,7 +29,7 @@ def start_parser_moterboard_list():
             "product_name": '["'+category['name']+'"]',
             "product_group": '["'+category['group']+'"]',
         }
-        content = utils.download.download_file(category_url, type="post", data_post=data, sleep_time=rand_sleep, verify=False)
+        content = utils.download.download_file(category_url, type="post", data_post=data, sleep_time=rand_sleep)
         # one failed or empty category must not stop the other categories
         if content is None:
             print(f"Failed to download Category: {category['name']}")
@@ -83,7 +71,7 @@ def parse_content(content):
     for item in items:
         # get item details
         orig_id = item.select_one("a")["pr-id"]
-        name = item.select_one("div.name").text
+        name = " ".join(item.select_one("div.name").text.split())
         price = ""
         url = item.select_one("a")["href"] 
         if url is not None and url != "" and not url.startswith("http"):

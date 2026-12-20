@@ -23,6 +23,7 @@ import parsers.colorful
 import parsers.colorful.motherboard_list
 import parsers.evga
 import parsers.evga.motherboard_list
+import parsers.evga.motherboard_support
 import parsers.galax
 import parsers.galax.motherboard_list
 import parsers.gigabyte
@@ -147,6 +148,9 @@ def start_parser(manufacture, db):
     elif manufacture.lower() == models.manufacturer.Manufacturer().EVGA.lower():
         motherboards = parsers.evga.motherboard_list.start_parser_moterboard_list()
         add_motherboards(motherboards, mbir)
+        add_motherboards_techspecs(parsers.evga.motherboard_support.start_parser_motherboard_techspec(mbir), mbtr)
+        # the lists of all boards are on one page
+        parsers.evga.motherboard_support.start_parser_motherboard_support(mbir, mbsr)
     elif manufacture.lower() == models.manufacturer.Manufacturer().GALAX.lower():
         motherboards = parsers.galax.motherboard_list.start_parser_moterboard_list()
         add_motherboards(motherboards, mbir)

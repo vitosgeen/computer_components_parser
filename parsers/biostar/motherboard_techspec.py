@@ -1,356 +1,90 @@
-import random
-import time
-from bs4 import BeautifulSoup
+from bs4 import NavigableString
 
 from models.manufacturer import Manufacturer
 from models.motherboard_overview import MotherboardOverview
 from models.motherboard_techspec import MotherboardTechSpec
-import utils
-import utils.download
+from parsers.biostar.motherboard_page import get_page
+
 
 def start_parser_motherboard_techspec(mbir, mbor):
-    # get all biostar motherboard items from db
-    motherboard_items = mbir.getAllMotherboardsByManufacturer(Manufacturer().BIOSTAR)
     motherboard_techspecs_result = []
-    it_was = False
-    for motherboard_item in motherboard_items:
-        print("start_parser_motherboard_page: ", motherboard_item.link, motherboard_item.id)
-        # it's for speed up parsing and testing and debugging and development only.
-        # remove this line in production
-        # if motherboard_item.link == "https://www.biostar.com/Motherboard/B550I-AORUS-PRO-AX":
-        #     it_was = True
-        # if not it_was:
-        #     continue
-        # remove this line in production
-        # start parse biostar motherboard page
-        if "GC-TPM" in motherboard_item.link:
-            continue
-        if "-Bridge" in motherboard_item.link:
-            continue
-        if "MiniSAS" in motherboard_item.link:
-            continue
-        if "GP-TN90" in motherboard_item.link:
-            continue
-        if "GC-CI" in motherboard_item.link:
-            continue
-        
-        # get motherboard_overview techspec link from db by mb_item_id
-        motherboard_overviews = mbor.getOverviewsByMbItemIdType(motherboard_item.id, MotherboardOverview.TYPE_LINK_TECHNICAL_SPEC)
-        if motherboard_overviews is None:
-            print("Error: biostar motherboard techspec not found")
-            continue
-        motherboard_techspecs = []
-        for motherboard_overview in motherboard_overviews:
-            # start parse biostar motherboard techspec page
-            motherboard_techspecs_rows = start_parser_motherboard_techspec_page(motherboard_overview)
-            if motherboard_techspecs_rows is None:
-                continue
-            motherboard_techspecs += motherboard_techspecs_rows
-
-        if motherboard_techspecs is None:
-            print("Error: biostar motherboard techspec not found")
-            exit(0)
-        for motherboard_techspec in motherboard_techspecs:
-            motherboard_techspec.mb_item_id = motherboard_item.id
-            motherboard_techspecs_result.append(motherboard_techspec)
-
-        
-
+    for motherboard_item in mbir.getAllMotherboardsByManufacturer(Manufacturer().BIOSTAR):
+        for motherboard_overview in mbor.getOverviewsByMbItemIdType(motherboard_item.id, MotherboardOverview.TYPE_LINK_TECHNICAL_SPEC):
+            print("start_parser_motherboard_techspec_page: ", motherboard_overview.text)
+            soup = get_page(motherboard_overview.text, "table")
+            motherboard_techspecs = parse_motherboard_techspec_page(soup, motherboard_item.id) if soup else []
+            if not motherboard_techspecs:
+                print("Error: biostar motherboard techspec not found:", motherboard_overview.text)
+            motherboard_techspecs_result += motherboard_techspecs
     return motherboard_techspecs_result
 
-def start_parser_motherboard_techspec_page(motherboard_overview):
-    if motherboard_overview.type != MotherboardOverview.TYPE_LINK_TECHNICAL_SPEC:
-        print("start_parser_motherboard_techspec_page: not a technical spec link")
-        return
-    # if motherboard_overview.text doesn't have /spec/ in it, return
-    # if "/sp" not in motherboard_overview.text:
-        # print("start_parser_motherboard_techspec_page: not a technical spec link", motherboard_overview.text)
-        # return
-        
-    # get content from overview page like motherboard_overview.text
-    content = utils.download.download_file_by_selenium_unvisible(motherboard_overview.text)
-    if content is None:
-        return
 
-    # parse content from overview page find type link_overview, link_technical_spec, link_support
-    return parse_motherboard_techspec_page(content, motherboard_overview)
-
-def parse_motherboard_techspec_page(content, motherboard_overview):
-    motherboard_techspecs = []
-    
-    motherboard_techspec = parse_motherboard_techspec_name(content, motherboard_overview)
-    if motherboard_techspec is None:
-        print("Error: biostar motherboard techspec name not found")
-        exit(0)
-    motherboard_techspecs.append(motherboard_techspec)
-    
-    motherboard_techspecs_rows = parse_motherboard_techspec_rows(content, motherboard_overview)
-    # if motherboard_techspecs_rows length is 0, return
-    if len(motherboard_techspecs_rows) == 0:
-        print("Error: biostar motherboard techspec rows not found")
-        print("motherboard_techspecs_rows: ", motherboard_techspecs_rows)
-        exit(0)
-    motherboard_techspecs += motherboard_techspecs_rows 
-    
-    return motherboard_techspecs
-
-def parse_motherboard_techspec_rows(content, motherboard_overview):
-    soup = BeautifulSoup(content, 'html.parser')
-    selectors = [
-        '.specifcations-block table tbody tr',
-    ]
-    motherboard_techspecs = []
-    for index, selector in enumerate(selectors):
-        items = soup.select(selector)
-        if len(items) == 0:
-            print("Error: biostar motherboard techspec rows not found (selector: %s)" % selector)
-            # exit()
+def parse_motherboard_techspec_page(soup, mb_item_id):
+    # one table: the board name in the head, then rows of title + value
+    table = soup.select_one(".specifcations-block table") or soup.select_one("table")
+    rows = []
+    for row in table.select("tbody tr"):
+        cells = row.find_all("td", recursive=False)
+        if len(cells) < 2:
             continue
-        if index == 0:
-            return parse_motherboard_techspec_rows_1(items, motherboard_overview)
-        
-    return motherboard_techspecs
+        type = techspec_type(" ".join(cells[0].get_text(" ").split()))
+        rows += [(type, line) for line in element_lines(cells[1]) if not line.lower().lstrip("*※ ").startswith("please refer to")]
+    if not rows:
+        return []
+    name = table.select_one("thead th")
+    if name is not None and name.get_text(strip=True):
+        rows.insert(0, (MotherboardTechSpec.TYPE_NAME, " ".join(name.get_text(" ").split())))
+    return [MotherboardTechSpec(id=None, mb_item_id=mb_item_id, type=type, text=text, updated_at=None)
+            for type, text in dict.fromkeys(rows)]
 
-def parse_motherboard_techspec_rows_1(items, motherboard_overview):
-    print("parse_motherboard_techspec_rows_1", motherboard_overview.text)
-    motherboard_techspecs = []
-    for item in items:
-        mts = parse_motherboard_techspec_type_row_1(item, motherboard_overview)
-        if mts is not None:
-            motherboard_techspecs += mts
-            continue
-        
-    return motherboard_techspecs
 
-def parse_motherboard_techspec_name(content, motherboard_overview):
-    selectors = [
-        '.specifcations-block table thead tr th:nth-child(1)',
-    ]
-    soup = BeautifulSoup(content, 'html.parser')
-    for selector in selectors:            
-        name = soup.select_one(selector)
-        if name is None:
-            print("Error: biostar motherboard techspec name not found (selector: %s)" % selector)
-            # exit()
-            continue
-        name = name.text
-        motherboard_techspec = MotherboardTechSpec(
-            id=None,
-            mb_item_id=motherboard_overview.mb_item_id,
-            type=MotherboardTechSpec.TYPE_NAME,
-            text=name,
-            updated_at=None
-        )
-        return motherboard_techspec
-    
-    return None
+# row title (lowercase) -> techspec type; the first keyword found wins, so the specific ones go first
+TITLE_TYPES = [
+    ("chipset", MotherboardTechSpec.TYPE_CHIPSET),
+    ("cpu", MotherboardTechSpec.TYPE_CPU),
+    ("memory", MotherboardTechSpec.TYPE_MEMORY),
+    ("video", MotherboardTechSpec.TYPE_GRAPHICS),
+    ("graphics", MotherboardTechSpec.TYPE_GRAPHICS),
+    ("storage", MotherboardTechSpec.TYPE_STORAGE),
+    ("sata", MotherboardTechSpec.TYPE_STORAGE),
+    ("ssd", MotherboardTechSpec.TYPE_STORAGE),
+    ("raid", MotherboardTechSpec.TYPE_STORAGE),
+    ("wireless", MotherboardTechSpec.TYPE_LAN),
+    ("wifi", MotherboardTechSpec.TYPE_LAN),
+    ("lan", MotherboardTechSpec.TYPE_LAN),
+    ("audio", MotherboardTechSpec.TYPE_AUDIO),
+    ("usb", MotherboardTechSpec.TYPE_USB),
+    ("expansion", MotherboardTechSpec.TYPE_EXPANSION_SLOTS),
+    ("rear i/o", MotherboardTechSpec.TYPE_BACK_PANEL_PORTS),
+    ("internal i/o", MotherboardTechSpec.TYPE_INTERNAL_I_O_PORTS),
+    ("h/w monitor", MotherboardTechSpec.TYPE_MANAGEABILITY),
+    ("hardware monitor", MotherboardTechSpec.TYPE_MANAGEABILITY),
+    ("dimension", MotherboardTechSpec.TYPE_FORM_FACTOR),
+    ("form factor", MotherboardTechSpec.TYPE_FORM_FACTOR),
+    ("os support", MotherboardTechSpec.TYPE_OPERATING_SYSTEM),
+    ("operating system", MotherboardTechSpec.TYPE_OPERATING_SYSTEM),
+    ("bios", MotherboardTechSpec.TYPE_BIOS),
+    ("accessor", MotherboardTechSpec.TYPE_ACCESSORIES),
+    ("software", MotherboardTechSpec.TYPE_SOFTWARE),
+    ("feature", MotherboardTechSpec.TYPE_SPECIAL_FEATURES),
+    ("note", MotherboardTechSpec.TYPE_NOTE),
+]
 
-def parse_motherboard_techspec_type_row_2(item, motherboard_overview):
-    h2 = item.select_one('.specTitle')
-    if h2 is None:
-        return None
-    h2 = h2.text
 
-    general_selector = '.specDesc'
-    if "processor" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_CPU, motherboard_overview.mb_item_id, item_elements)
-    elif "chipset" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_CHIPSET, motherboard_overview.mb_item_id, item_elements)
-    elif "memory" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_MEMORY, motherboard_overview.mb_item_id, item_elements)
-    elif "graphics" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_GRAPHICS, motherboard_overview.mb_item_id, item_elements)
-    elif "expansion slot" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_EXPANSION_SLOTS, motherboard_overview.mb_item_id, item_elements)
-    elif "multi-gpu" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_OTHER, motherboard_overview.mb_item_id, item_elements)
-    elif "storage" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_STORAGE, motherboard_overview.mb_item_id, item_elements)
-    elif "sata" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_STORAGE, motherboard_overview.mb_item_id, item_elements)
-    elif "ssd" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_STORAGE, motherboard_overview.mb_item_id, item_elements)
-    elif "lan" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_LAN, motherboard_overview.mb_item_id, item_elements)
-    elif "usb" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_USB, motherboard_overview.mb_item_id, item_elements)
-    elif "audio" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_AUDIO, motherboard_overview.mb_item_id, item_elements)
-    elif "REAR I/O" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_BACK_PANEL_PORTS, motherboard_overview.mb_item_id, item_elements)
-    elif "internal i/o" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_INTERNAL_I_O_PORTS, motherboard_overview.mb_item_id, item_elements)
-    elif "fan connectors" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_INTERNAL_I_O_PORTS, motherboard_overview.mb_item_id, item_elements)
-    elif "system connectors" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_INTERNAL_I_O_PORTS, motherboard_overview.mb_item_id, item_elements)
-    elif "internal" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_INTERNAL_I_O_PORTS, motherboard_overview.mb_item_id, item_elements)
-    elif "feature" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_SPECIAL_FEATURES, motherboard_overview.mb_item_id, item_elements)
-    elif "bios" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_BIOS, motherboard_overview.mb_item_id, item_elements)
-    elif "manageability" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_MANAGEABILITY, motherboard_overview.mb_item_id, item_elements)
-    elif "accessories" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_ACCESSORIES, motherboard_overview.mb_item_id, item_elements)
-    elif "jumpers" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_ACCESSORIES, motherboard_overview.mb_item_id, item_elements)
-    elif "switches" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_ACCESSORIES, motherboard_overview.mb_item_id, item_elements)
-    elif "operating system" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_OPERATING_SYSTEM, motherboard_overview.mb_item_id, item_elements)
-    elif "dimension" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_FORM_FACTOR, motherboard_overview.mb_item_id, item_elements)
-    elif "i/o controller" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_OTHER, motherboard_overview.mb_item_id, item_elements)
-    elif "hardware monitor" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_OTHER, motherboard_overview.mb_item_id, item_elements)
-    elif "raid" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_OTHER, motherboard_overview.mb_item_id, item_elements)
-        
+def techspec_type(title):
+    title = title.lower()
+    for keyword, type in TITLE_TYPES:
+        if keyword in title:
+            return type
+    return MotherboardTechSpec.TYPE_OTHER
 
-def parse_motherboard_techspec_type_row_2_value(type, mb_item_id, item_elements):
-    motherboard_techspecs = []
-    for item_element in item_elements:
-        value_html = str(item_element)
-        value_html = value_html.replace("<br/>", "|||||")
-        value_html = value_html.replace("\n", "|||||")
-        value_html = BeautifulSoup(value_html, 'html.parser')
-        values = value_html.text.split("|||||")
-        for value in values:
-            value = value.strip()
-            if value == "":
-                continue
-            motherboard_techspec = MotherboardTechSpec(
-                id=None,
-                mb_item_id=mb_item_id,
-                type=type,
-                text=value,
-                updated_at=None
-            )
-            motherboard_techspecs.append(motherboard_techspec)
-            
-    return motherboard_techspecs
 
-def parse_motherboard_techspec_type_row_1(item, motherboard_overview):
-    # first child tr 
-    h2 = item.select_one('td:nth-child(1)')
-    if h2 is None:
-        return None
-    h2 = h2.text
-
-    general_selector = 'td:nth-child(2)'
-    if "cpu" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_CPU, motherboard_overview.mb_item_id, item_elements)
-    elif "chipset" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_CHIPSET, motherboard_overview.mb_item_id, item_elements)
-    elif "memory" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_MEMORY, motherboard_overview.mb_item_id, item_elements)
-    elif "integrated video" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_GRAPHICS, motherboard_overview.mb_item_id, item_elements)
-    elif "expansion slot" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_EXPANSION_SLOTS, motherboard_overview.mb_item_id, item_elements)
-    elif "multi-gpu" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_OTHER, motherboard_overview.mb_item_id, item_elements)
-    elif "storage" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_STORAGE, motherboard_overview.mb_item_id, item_elements)
-    elif "sata" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_STORAGE, motherboard_overview.mb_item_id, item_elements)
-    elif "ssd" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_STORAGE, motherboard_overview.mb_item_id, item_elements)
-    elif "lan" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_LAN, motherboard_overview.mb_item_id, item_elements)
-    elif "usb" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_USB, motherboard_overview.mb_item_id, item_elements)
-    elif "audio" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_AUDIO, motherboard_overview.mb_item_id, item_elements)
-    elif "rear i/o" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_BACK_PANEL_PORTS, motherboard_overview.mb_item_id, item_elements)
-    elif "internal i/o" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_INTERNAL_I_O_PORTS, motherboard_overview.mb_item_id, item_elements)
-    elif "fan connectors" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_INTERNAL_I_O_PORTS, motherboard_overview.mb_item_id, item_elements)
-    elif "system connectors" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_INTERNAL_I_O_PORTS, motherboard_overview.mb_item_id, item_elements)
-    elif "internal" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_INTERNAL_I_O_PORTS, motherboard_overview.mb_item_id, item_elements)
-    elif "feature" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_SPECIAL_FEATURES, motherboard_overview.mb_item_id, item_elements)
-    elif "bios" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_BIOS, motherboard_overview.mb_item_id, item_elements)
-    elif "manageability" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_MANAGEABILITY, motherboard_overview.mb_item_id, item_elements)
-    elif "accessories" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_ACCESSORIES, motherboard_overview.mb_item_id, item_elements)
-    elif "jumpers" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_ACCESSORIES, motherboard_overview.mb_item_id, item_elements)
-    elif "switches" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_ACCESSORIES, motherboard_overview.mb_item_id, item_elements)
-    elif "os support" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_OPERATING_SYSTEM, motherboard_overview.mb_item_id, item_elements)
-    elif "dimension" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_FORM_FACTOR, motherboard_overview.mb_item_id, item_elements)
-    elif "i/o controller" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_OTHER, motherboard_overview.mb_item_id, item_elements)
-    elif "hardware monitor" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_OTHER, motherboard_overview.mb_item_id, item_elements)
-    elif "raid" in h2.lower():
-        item_elements = item.select(general_selector)
-        return parse_motherboard_techspec_type_row_2_value(MotherboardTechSpec.TYPE_OTHER, motherboard_overview.mb_item_id, item_elements)
-        
+def element_lines(element):
+    # text of a cell, one line per <br>, list item or paragraph; whitespace collapsed
+    for br in element.find_all("br"):
+        br.replace_with(NavigableString("\x00"))
+    for block in element.find_all(["li", "p", "div"]):
+        block.insert_before(NavigableString("\x00"))
+        block.append(NavigableString("\x00"))
+    lines = (" ".join(part.split()) for part in element.get_text(" ").split("\x00"))
+    return [line for line in lines if line]
