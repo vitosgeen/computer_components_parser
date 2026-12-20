@@ -12,7 +12,7 @@
 import json
 import html
 import re
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 
 import utils.utils
 
@@ -37,6 +37,7 @@ def build_support_entities(db):
 
     cpus, memories, storages = OrderedDict(), OrderedDict(), OrderedDict()
     cpu_links, memory_links, storage_links = {}, {}, {}
+    cpu_boards = {}  # CPU key -> {socket: boards whose lists give the CPU this socket}
 
     for row in supports:
         try:
@@ -51,6 +52,7 @@ def build_support_entities(db):
             if part:
                 entity, link = part
                 merge(cpus, entity)
+                cpu_boards.setdefault(entity['key'], {}).setdefault(entity['socket'], set()).add(mb_item_id)
                 merge_link(cpu_links, (mb_item_id, entity['key']), link)
         elif row['type'] == 'memory':
             part = memory_from_row(data, board_memory_types.get(mb_item_id))
@@ -64,6 +66,10 @@ def build_support_entities(db):
                 merge(storages, entity)
                 storage_links.setdefault((mb_item_id, entity['key']), {})
 
+    dropped = drop_impossible_cpu_links(cpus, cpu_links, cpu_boards, board_sockets)
+    if dropped:
+        print(f"build_support_entities: {len(dropped)} CPU links dropped, the CPU has another socket:",
+              ', '.join(f"{key} ({n})" for key, n in Counter(key for _, key in dropped).most_common(10)))
     cpu_ids = save_entities(db, 'cpus', CPU_FIELDS, cpus)
     memory_ids = save_entities(db, 'memories', MEMORY_FIELDS, memories)
     storage_ids = save_entities(db, 'storage_devices', STORAGE_FIELDS, storages)
@@ -86,6 +92,25 @@ def build_support_entities(db):
 
 
 # ---------- CPU ----------
+
+def drop_impossible_cpu_links(cpus, cpu_links, cpu_boards, board_sockets):
+    """Typing errors of the lists: the i9-10900T (LGA1200 in every other list) among the CPUs of LGA1700 boards.
+    A CPU row without a socket takes the one of its board, so the socket on most boards is the right one.
+    Only Intel's LGA sockets: none of them takes the CPUs of another, while AM3 CPUs fit AM2+ and AM3+ boards."""
+    usual_sockets = {}
+    for key, sockets in cpu_boards.items():
+        counts = sorted(((len(boards), socket) for socket, boards in sockets.items() if re.fullmatch(r'LGA\d{3,4}', socket or '')), reverse=True)
+        # few boards prove nothing
+        if len(counts) > 1 and counts[0][0] >= 5 and counts[0][0] > 2 * counts[1][0]:
+            usual_sockets[key] = counts[0][1]
+            cpus[key]['socket'] = counts[0][1]
+    dropped = [(mb_item_id, key) for mb_item_id, key in cpu_links
+               if key in usual_sockets and re.fullmatch(r'LGA\d{3,4}', board_sockets.get(mb_item_id) or '')
+               and board_sockets[mb_item_id] != usual_sockets[key]]
+    for link in dropped:
+        del cpu_links[link]
+    return dropped
+
 
 def cpu_from_row(data, category, board_socket):
     """(entity, link) from one CPU support row, or None. Handles:
@@ -119,6 +144,26 @@ def cpu_from_row(data, category, board_socket):
         cores, l2, note, socket = None, None, None, None
         frequency, tdp, l3 = data.get("Frequency"), data.get("Wattage"), data.get("L3 Cache")
         bios = data.get("BIOS edition")
+    elif "CPUModel" in data:
+        # GALAX {"Name": "Core i5" / "RYZEN 5" / "A-Series" / "A8", "Model": "Alderlake", "CPUModel": "i5-12400" / "3600" / "A10-5800K" / "9600",
+        #        "TDPW": "65" / "65W"}; in a few rows "Model" and "CPUModel" are swapped, or the name is of the row above
+        number, code_name = clean_text(data.get("CPUModel")) or '', clean_text(data.get("Model")) or ''
+        if not re.search(r'\d', number) and re.search(r'\d', code_name):
+            number, code_name = code_name, number
+        number = re.sub(r'^U([3579])-', r'Ultra \1-', re.sub(r'^(?=[3579]-)', 'i', number))  # "U9-285K", "5-7400T"
+        number = re.sub(r'^(A\d{1,2}) PRO-', r'\1-', number)                                # "A10 PRO-7800B" = "A10-7800B"
+        number = re.sub(r'(?<=\d)x$', 'X', number)
+        series = re.sub(r'^RYZEN\b', 'Ryzen', clean_text(data.get("Name")) or '')
+        family = re.match(r'(i[3579]|Ultra [3579])-', number)
+        if family:
+            series = f"Core {family.group(1)}"
+        elif re.match(r'A\d{1,2}-', number):
+            series = number
+        elif re.fullmatch(r'A\d{1,2}', series):
+            series = number = f"{series}-{number}"  # "A8" + "9600" -> "A8-9600"
+        cores, frequency, l2, l3, note, bios = None, None, None, None, None, None
+        socket = 'FM2' if code_name in ('Trinity', 'Richland') else None  # in the lists of FM2+ boards
+        tdp = re.sub(r'^(\d+)$', r'\1W', clean_text(data.get("TDPW")) or '')
     elif "CPU Model" in data:
         # GIGABYTE {"Vendor": "AMD", "CPU Model": "Ryzen 9 5950X" / "Core i9-11900K" / "Xeon E3-1220v3",
         #           "Cores/ Thread": "16C/32T", "Frequency", "L2 Cache", "L3 Cache", "Stepping", "Wattage",
@@ -319,11 +364,32 @@ def memory_from_row(data, board_memory_type):
                        "speed": data.get("SPD Speed (MT/s)"), "ss_ds": {"SINGLE": "SS", "DOUBLE": "DS"}.get(sided, sided),
                        "chip": data.get("Chipset"), "timing": None, "voltage": data.get("Voltage (V)"), "xmp_expo": None}
         link = {"run_speed": data.get("Supported Speed (MT/s)"), "dimm": msi_dimm_support(data), "note": data.get("notice")}
+    elif "TimeSeries" in data:
+        # GALAX {"Brand": "影驰 (GALAX)", "Model": "DDR5", "Name": "星耀 黑", "PartNumber": "BMS5BRL4BHF6800W32HG322C" / "CM4X8GD4000Z18K2-CN 1.35V",
+        #        "Speed": "6800MHz", "Particle": "SK Hynix" / "/", "TimeSeries": "CL18-22-22-42" / "默频：CL40-39-39-77 XMP/EXPO：CL32-39-39-90",
+        #        "Capacity": "16GB×2" / "16G*2" / "16GX1"}
+        vendor = list_vendor(data.get("Brand"))
+        part = re.sub(r'\s+-', '-', clean_text(data.get("PartNumber")) or '')
+        voltage = re.search(r'\s+(1\.\d+)V$', part)
+        part = colorful_part_number(re.sub(r'\s+\d\.\d+V$', '', part), vendor)
+        part = re.sub(r'^BAO(?=\dG)', 'BA0', part)  # COLORFUL "BAO8G3200D4TP16"
+        if vendor != 'GALAX' and re.search(r'[\u4e00-\u9fff]', part):
+            return None  # a description ("金士顿DDR4 3200MHz CL22 8G普条"), not a part number
+        capacity = re.match(r'(?i)(\d+)\s*GB?\s*(?:[*×X]\s*(\d))?$', clean_text(data.get("Capacity")) or '')
+        modules = capacity.group(2) if capacity and capacity.group(2) not in (None, '1') else None
+        speed = re.search(r'\d{4,5}', data.get("Speed") or '')
+        timing = re.search(r'\d+(?:-\d+)*', re.split('[:：]', data.get("TimeSeries") or '')[-1])  # the last one is of the profile
+        chip = clean_text(data.get("Particle"))
+        entity_data = {"size": f"{modules + 'x' if modules else ''}{capacity.group(1)}GB" if capacity else data.get("Capacity"),
+                       "type": data.get("Model"), "speed": speed.group(0) if speed else None, "ss_ds": None,
+                       "chip": None if chip in ('/', 'N/A') else chip, "timing": timing.group(0) if timing else None,
+                       "voltage": voltage.group(1) + 'V' if voltage else None, "xmp_expo": None}
+        link = {"run_speed": None, "dimm": None, "note": None}
     elif "Memory socket support" in data:
         # COLORFUL {"CPU Series": "Ryzen 9000 Series CPU", "Speed": "5600原生", "Module Supplier": "G.SKILL (芝奇)", "Capacity": "24GB*2" / "16G",
         #           "Ranks x DRAM devices": "1R*8", "Module P/N.", "SS/DS", "Chip Brand", "Timing", "Voltage": "1.40",
         #           "Memory socket support": "1，2" / "1.2" / "V", "XMP": "V" / "N/A", "Native": "4800", "RGB"}
-        vendor = colorful_vendor(data.get("Module Supplier"))
+        vendor = list_vendor(data.get("Module Supplier"))
         part = colorful_part_number(data.get("Module P/N."), vendor)
         # "16", "8*4" and "64C" are typing errors for "16G", "8G*4" and "64G"
         capacity = re.match(r'(?i)(\d+)\s*[GC]?B?(?:\s*\*\s*(\d))?$', clean_text(data.get("Capacity")) or '')
@@ -411,8 +477,8 @@ def msi_dimm_support(data):
     return None
 
 
-# COLORFUL lists: product lines, Chinese names and typing errors of a vendor -> the name the other lists have; the first match wins
-COLORFUL_VENDORS = [
+# COLORFUL and GALAX lists: product lines, Chinese names and typing errors of a vendor -> the name the other lists have; the first match wins
+LIST_VENDORS = [
     (r'七彩虹|^C[LO]+R?F|^IGAM|^CVN|^BATTLE-?AX', 'COLORFUL'),
     (r'^XPG|^A-DATA|^WG\b|威刚', 'ADATA'),
     (r'^TT\b', 'Thermaltake'),
@@ -427,14 +493,26 @@ COLORFUL_VENDORS = [
     (r'海盗船|^CORSAIR', 'CORSAIR'),
     (r'^ASAGRD', 'Asgard'),
     (r'^GEI$', 'GEIL'),
-    (r'^PREOATDR', 'PREDATOR'),
+    (r'^PREOATDR|掠夺者|PREDATOR', 'PREDATOR'),
+    (r'宏碁', 'Acer'),
+    (r'十铨', 'TEAM'),
+    (r'金泰克', 'Kimtigo'),
+    (r'佰维', 'BIWIN'),
+    (r'雷克沙', 'Lexar'),
+    (r'科赋', 'KLEVV'),
+    (r'金邦|千禧', 'GEIL'),
+    (r'阿斯[加嘉]特', 'Asgard'),
+    (r'新乐士', 'SAMNIX'),
+    (r'玖合', 'JUHOR'),
+    (r'联想', 'Lenovo'),
+    (r'紫光云彣', 'UniWhen'),
 ]
 
 
-def colorful_vendor(vendor):
+def list_vendor(vendor):
     """"iGame（影系列）" -> "COLORFUL", "TEAM-711" -> "TEAM"."""
     vendor = clean_text(vendor) or ''
-    for pattern, name in COLORFUL_VENDORS:
+    for pattern, name in LIST_VENDORS:
         if re.search(pattern, vendor, re.I):
             return name
     return re.sub(r'\s*[(（].*$|-\d{3}$', '', vendor)
@@ -764,7 +842,7 @@ def chipset_name(texts):
     for text in texts:
         text = clean_text(text) or ''
         # "A620A", and title suffixes "B760M-", "B250I ", "H610T"
-        m = re.search(r'\b(W?TRX\d{2}|WRX\d{2}|[ABHQZXWC]\d{2,3}[AE]?)(?=[MIT]?\b|[MIT]?-|\s)', text.upper())
+        m = re.search(r'\b(W?TRX\d{2}|WRX\d{2}|[ABHQZXWC]\d{2,3}[AE]?|H310(?=C\b))(?=[MIT]?\b|[MIT]?-|\s|(?<=H310)C\b)', text.upper(), re.A)
         if m:
             return m.group(1)
     return None
@@ -808,7 +886,9 @@ def memory_slots(texts):
         return max(counts)  # below: also matches notes such as "... when four DIMMs are installed"
     # COLORFUL: "4 DDR4 memory sockets are provided", "Four DDR5 memory sockets", "2*DDR4 SO-DIMM slots", "2 DIMM slots"
     counts += [int(n) if n.isdigit() else MEMORY_SLOT_WORDS[n.lower()] for text in texts for n in re.findall(
-        r'(?<![\w.-])(?<!DDR )(\d{1,2}|one|two|four|eight)\s*[*×]?\s*(?:DDR\s?\d\s+)?(?:memory\s+(?:sockets|slots?)|(?:SO-?|U-?)?DIMMs?\b(?!\s+per\b))', text or '', re.I)]
+        r'(?<![\w.-])(?<!DDR )(\d{1,2}|one|two|four|eight)\s*[*×]?\s*(?:DDR\s?\d\s+)?(?:memory\s+(?:sockets|slots?)|(?:SO-?|U-?)?DIMMs?(?![a-z0-9_])(?!\s+per\b))', text or '', re.I)]
+    # GALAX: "4*DDR5 支持XMP", "支持DDR5*4内存"
+    counts += [int(a or b) for text in texts for a, b in re.findall(r'(?<![\w.-])(\d)\*DDR\d(?!\d)(?!\s*\w*DIMM)|DDR\d\*(\d)(?!\d|\s*G)', text or '', re.I)]
     return max(counts) if counts else None
 
 
@@ -823,6 +903,8 @@ def max_memory_gb(texts):
         for number, unit in re.findall(r'(?:max(?:imum)?\.?\s*(?:capacity of system memory\s*:?|memory size\s*:?|memory(?:\s+capacity)?\s*:?|capacity\s*(?:of|:)?|up to)?|support(?:s|ing)?\s+up\s+to)\s*(\d+(?:\.\d+)?)\s*(GB|TB)',
                                        text or '', re.I):
             sizes.append(float(number) * (1024 if unit.upper() == 'TB' else 1))
+        # GALAX "2*DIMM可扩展至64GB", "最大支持64GB", "最大128GB"
+        sizes += [float(number) for number in re.findall(r'(?:可扩展至|最大(?:支持)?)\s*(\d+)\s*GB', text or '', re.I)]
     return int(max(sizes)) if sizes else None
 
 

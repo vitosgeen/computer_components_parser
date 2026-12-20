@@ -28,6 +28,8 @@ import parsers.evga.motherboard_list
 import parsers.evga.motherboard_support
 import parsers.galax
 import parsers.galax.motherboard_list
+import parsers.galax.motherboard_support
+import parsers.galax.motherboard_techspec
 import parsers.gigabyte
 import parsers.gigabyte.motherboard_list
 import parsers.gigabyte.motherboard_page
@@ -158,7 +160,8 @@ def start_parser(manufacture, db):
     elif manufacture.lower() == models.manufacturer.Manufacturer().GALAX.lower():
         motherboards = parsers.galax.motherboard_list.start_parser_moterboard_list()
         add_motherboards(motherboards, mbir)
-
+        add_motherboards_techspecs(parsers.galax.motherboard_techspec.start_parser_motherboard_techspec(mbir), mbtr)
+        parsers.galax.motherboard_support.start_parser_motherboard_support(mbir, mbsr)
     else:
         print('Error: manufacture (' + manufacture + ') is not implemented')
         sys.exit(1)

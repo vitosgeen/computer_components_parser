@@ -3,7 +3,7 @@ import unittest
 
 from parsers.colorful.motherboard_support import parse_support_lists
 from parsers.colorful.motherboard_techspec import parse_attributes
-from utils.support_entities import colorful_part_number, colorful_vendor, cpu_from_row, form_factor_name, max_memory_gb, memory_from_row, memory_slots
+from utils.support_entities import colorful_part_number, list_vendor, cpu_from_row, form_factor_name, max_memory_gb, memory_from_row, memory_slots
 
 
 def memory(**columns):
@@ -72,7 +72,7 @@ class TestColorfulParser(unittest.TestCase):
         for vendor, name in [("G.SKILL (芝奇)", "G.SKILL"), ("IGAME（影系列）", "COLORFUL"), ("COLOFUL", "COLORFUL"), ("CLOORFUL", "COLORFUL"),
                              ("COLORFIR-E", "COLORFUL"), ("威刚（XPG)", "ADATA"), ("A-DATA(XPG)", "ADATA"), ("CORSAIR", "CORSAIR"), ("CQ-储奇", "CHUQI"),
                              ("SK Hynix", "SK Hynix"), ("V-Color", "V-Color"), ("TEAM-711", "TEAM"), ("GALAX", "GALAX"), ("Crucial（英睿达）", "Crucial")]:
-            self.assertEqual(colorful_vendor(vendor), name)
+            self.assertEqual(list_vendor(vendor), name)
         for part, vendor, number in [("BA16G5200D5TP40R-K81C03（标签） BA16G5200D5TP40R（CPU-Z）", "COLORFUL", "BA16G5200D5TP40R"),
                                      ("CD16G3200D4NZ22 MA1C02", "COLORFUL", "CD16G3200D4NZ22"), ("KF556C40BBK2-32(标签) KF556C40-16(CPU_Z)", "Kingston", "KF556C40BBK2-32"),
                                      ("CMK32GX5M2B5200C40", "CORSAIR", "CMK32GX5M2B5200C40")]:
