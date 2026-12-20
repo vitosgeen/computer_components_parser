@@ -143,9 +143,10 @@ def cpu_from_row(data, category, board_socket):
         family = re.search(r'(?i)\b(?:Core (i[3579])|Core (Ultra [3579]))$', series)
         if family and re.match(r'\d', number):
             number = f"{family.group(1) or family.group(2)}-{number}"  # "i9-11900K", "Ultra 9-285K", as in the other lists
-        apu = re.fullmatch(r'(?i)Bristol (A\d{1,2})', series)
+        apu = re.fullmatch(r'(?i)(?:Bristol )?(A\d{1,2})', series)
         if apu:
-            series = number = f"{apu.group(1)}-{number}"  # "Bristol A12" + "9800E" -> "A12-9800E"
+            # "Bristol A12" + "9800E" -> "A12-9800E"; "A8" + "7600" -> "A8-7600", a bare 7600 is the Ryzen 5
+            series = number = f"{apu.group(1)}-{number}"
         cores, l2, l3, note = None, None, None, None
         frequency, tdp = data.get("Frequency"), data.get("Watts")
         socket = socket_name(data.get("Socket"))
@@ -694,15 +695,18 @@ def build_motherboards(db):
         overviews.setdefault(row['mb_item_id'], {}).setdefault(row['type'], []).append(row['text'] or '')
 
     listed_memory_types = memory_types_by_list(db)
+    listed_sockets = sockets_by_list(db)
     boards = []
     for item in db.cursor.execute('SELECT id, title, link, price, category, manufacturer FROM motherboard_items ORDER BY id').fetchall():
         spec, overview = specs.get(item['id'], {}), overviews.get(item['id'], {})
         memory = spec.get('memory', [])
         chipset = chipset_name(spec.get('chipset', [])) or chipset_name([item['title'] or ''])
-        # the techspec row, else the CPU text, else the chipset (boards whose manufacturer run never derived it)
+        # the techspec row, else the CPU text, else the chipset (boards whose manufacturer run never derived it),
+        # else the socket of the CPUs in its list
         socket = socket_name(first(spec.get('cpu_socket'))) \
             or next(filter(None, (utils.utils.search_known_socket(text) for text in spec.get('cpu', []))), None) \
-            or (utils.utils.search_socket_by_chipset(chipset) if chipset else None)
+            or (utils.utils.search_socket_by_chipset(chipset) if chipset else None) \
+            or listed_sockets.get(item['id'])
         socket = SOCKET_ALIASES.get(socket, socket)
         boards.append({
             "id": item['id'],
@@ -731,6 +735,21 @@ def build_motherboards(db):
         [[board['id']] + [board[field] for field in MOTHERBOARD_FIELDS] for board in boards])
     db.cursor.execute('DELETE FROM motherboards WHERE id NOT IN (SELECT id FROM motherboard_items)')
     return len(boards)
+
+
+def sockets_by_list(db):
+    """The socket of the board's supported CPUs (their links are saved before the boards); none when the list mixes sockets.
+    FM2 and AM3 CPUs also fit FM2+ and AM3+ boards, so a list with both is of the "+" board."""
+    sockets = {}
+    for row in db.cursor.execute('SELECT DISTINCT l.mb_item_id, c.socket FROM motherboard_cpu l JOIN cpus c ON c.id = l.cpu_id '
+                                 'WHERE c.socket IS NOT NULL'):
+        sockets.setdefault(row['mb_item_id'], set()).add(row['socket'])
+    result = {}
+    for board, names in sockets.items():
+        newest = max(names, key=len)
+        if names <= {newest, newest.rstrip('+')}:
+            result[board] = newest
+    return result
 
 
 def memory_types_by_list(db):

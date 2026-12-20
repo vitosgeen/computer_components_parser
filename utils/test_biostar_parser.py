@@ -1,10 +1,12 @@
+import sqlite3
 import unittest
+from types import SimpleNamespace
 
 from bs4 import BeautifulSoup
 
 from parsers.biostar.motherboard_page import parse_tab_links
 from parsers.biostar.motherboard_support import parse_support_table
-from utils.support_entities import cpu_from_row, max_memory_gb, memory_from_row, storage_from_row
+from utils.support_entities import cpu_from_row, max_memory_gb, memory_from_row, sockets_by_list, storage_from_row
 
 PAGE = "https://www.biostar.com.tw/app/en/mb/introduction.php?S_ID=1009"
 
@@ -44,9 +46,19 @@ class TestBiostarParser(unittest.TestCase):
             ("Intel® Pentium® Gold Processor", "G6400", "1200", "INTEL|G6400", "Pentium Gold G6400"),
             ("Ryzen 9", "PRO 7945", "AM5", "AMD|PRO 7945", "Ryzen 9 PRO 7945"),
             ("Bristol A12", "9800E", "AM4", "AMD|A12-9800E", "A12-9800E"),
+            ("AMD A8", "7600", "FM2+", "AMD|A8-7600", "A8-7600"),
+            ("Ryzen 5", "7600", "AM5", "AMD|7600", "Ryzen 5 7600"),
         ]:
             entity, _ = cpu_from_row({"Socket": socket, "Processor": processor, "Processor Model": model}, "", None)
             self.assertEqual((entity["key"], entity["name"]), (key, name))
+
+    def test_socket_from_the_cpu_list(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.executescript('''CREATE TABLE cpus (id INTEGER, socket TEXT); CREATE TABLE motherboard_cpu (mb_item_id INTEGER, cpu_id INTEGER);
+            INSERT INTO cpus VALUES (1, 'FM2'), (2, 'FM2+'), (3, 'AM5'), (4, NULL);
+            INSERT INTO motherboard_cpu VALUES (1, 1), (1, 2), (2, 3), (2, 4), (3, 2), (3, 3), (4, 1), (5, 4);''')
+        self.assertEqual(sockets_by_list(SimpleNamespace(cursor=conn.cursor())), {1: "FM2+", 2: "AM5", 4: "FM2"})
 
     def test_memory_and_storage(self):
         entity, link = memory_from_row({"Brand": "ADATA", "Part NO.": "AX5U", "Size": "16G", "XMP/EXPO Support": "N/A",
