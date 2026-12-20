@@ -6,4 +6,5 @@ import utils.support_entities
 if __name__ == '__main__':
     db = databases.sqlite3.SQLite3()
     db.install()
+    db.use_wal()
     utils.support_entities.build_support_entities(db)

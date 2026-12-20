@@ -4,9 +4,15 @@ activate-venv:
 	source venv/bin/activate
 
 # parser manufacture, example: make run ARGS=asus
+# collects into the manufacturer's own file (asus.db); different manufacturers can run at the same time
 run: 
 	@echo "Running the parser"
 	python main.py -m ${ARGS}
+
+# bring the collected data into database.db (the API's database) and rebuild the part tables:
+# make sync ARGS=asus for one manufacturer, make sync for every one that has a file
+sync:
+	python sync.py $(if ${ARGS},-m ${ARGS})
 
 # parser manufacture for all
 run-all:
@@ -19,6 +25,7 @@ run-all:
 	python main.py -m evga
 	python main.py -m colorful
 	python main.py -m galax
+	python sync.py
 
 run-api:
 	python api/main.py

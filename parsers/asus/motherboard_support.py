@@ -10,13 +10,12 @@ from models.motherboard_overview import MotherboardOverview
 from models.motherboard_techspec import MotherboardTechSpec
 from models.motherboard_support import MotherboardSupport
 import utils
-import utils.cache
+import utils.support_marker
 import utils.download
 import utils.swebdriver
 import parsers.asus.motherboard_support_api
 
 # const prefix for cache key
-CACHE_PREFIX = "support_motherboard_item_"
 # def start_parser_motherboard_support_multi_thread(mbir, mbor, mbtr, mbsr):
 #     # get all asus motherboard items from db
 #     motherboard_items = mbir.getAllMotherboardsByManufacturer(Manufacturer().ASUS)
@@ -35,10 +34,7 @@ def start_parser_motherboard_support(mbir, mbor, mbtr, mbsr):
     motherboard_items = mbir.getAllMotherboardsByManufacturer(Manufacturer().ASUS)
     motherboard_support_result = []
     for motherboard_item in motherboard_items:
-        key_motherboard_support = CACHE_PREFIX + str(motherboard_item.id)
-        # check if cache exists
-        json_cache = utils.cache.get_json_cache(key_motherboard_support)
-        if json_cache is not None:
+        if utils.support_marker.is_done(motherboard_item, mbsr.db):
             # the board is done, but older runs (Chrome parsing) may have missed some lists; fill only those
             fill_missing_support_types(motherboard_item, mbor, mbsr)
             continue
@@ -64,18 +60,15 @@ def start_parser_motherboard_support(mbir, mbor, mbtr, mbsr):
             mbsr.add_motherboards_support(motherboard_support)
             # mark the board as done only when every list was read; otherwise the next run tries again
             if complete:
-                utils.cache.set_json_cache(key_motherboard_support, motherboard_support)
+                utils.support_marker.mark_done(motherboard_item, mbsr.db)
     return motherboard_support_result
-
-# types the API was already asked for, per board, so a list ASUS does not publish is not requested on every run
-CACHE_PREFIX_API_CHECKED = "support_api_checked_motherboard_item_"
 
 def fill_missing_support_types(motherboard_item, mbor, mbsr):
     all_types = parsers.asus.motherboard_support_api.ALL_TYPES
     stored = {row['type'] for row in mbsr.db.cursor.execute(
         'SELECT DISTINCT type FROM motherboard_supports WHERE mb_item_id = ?', (motherboard_item.id,)).fetchall()}
-    key_checked = CACHE_PREFIX_API_CHECKED + str(motherboard_item.id)
-    checked = utils.cache.get_json_cache(key_checked) or []
+    # types the API was already asked for, so a list ASUS does not publish is not requested on every run
+    checked = utils.support_marker.checked_types(motherboard_item)
     missing = [t for t in all_types if t not in stored and t not in checked]
     if not missing:
         return
@@ -87,7 +80,7 @@ def fill_missing_support_types(motherboard_item, mbor, mbsr):
         mbsr.add_motherboards_support(motherboard_support)
         # remember the types only when every one was read (an empty list is an answer too)
         if complete:
-            utils.cache.set_json_cache(key_checked, checked + missing)
+            utils.support_marker.set_checked_types(motherboard_item, checked + missing)
         break
 
 def start_parser_motherboard_support_page(motherboard_overview):

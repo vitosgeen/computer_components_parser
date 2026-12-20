@@ -30,6 +30,7 @@ if __name__ == '__main__':
     db = databases.sqlite3.SQLite3()
     # create missing tables, columns and indexes
     db.install()
+    db.use_wal()
 
     # init repositories
     # motherboard item repository 

@@ -8,12 +8,11 @@ from models.manufacturer import Manufacturer
 from models.motherboard_overview import MotherboardOverview
 from models.motherboard_support import MotherboardSupport
 import utils
-import utils.cache
+import utils.support_marker
 import utils.download
 from parsers.gigabyte.motherboard_page import is_skipped
 
 # const prefix for cache key: a board whose lists were collected is not asked again
-CACHE_PREFIX = "support_motherboard_item_"
 
 CPU_LIST_URL = "https://www.gigabyte.com/Ajax/SupportFunction/GetCpuList"
 MEMORY_LIST_URL = "https://www.gigabyte.com/Ajax/SupportFunction/GetMemorySupportTable"
@@ -29,11 +28,8 @@ def start_parser_motherboard_support(mbir, mbor, mbtr, mbsr):
     for motherboard_item in motherboard_items:
         if is_skipped(motherboard_item.link):
             continue
-        key_motherboard_support = CACHE_PREFIX + str(motherboard_item.id)
-        # the cache holds a short summary, not the rows, so the usual 100-byte minimum does not apply
-        if utils.cache.get_json_cache(key_motherboard_support) is not None \
-                and utils.cache.check_cache_size_is_valid(key_motherboard_support, min_size=20):
-            print("cache exists: ", key_motherboard_support)
+        if utils.support_marker.is_done(motherboard_item, mbsr.db):
+            print("support is already collected:", motherboard_item.link)
             continue
 
         motherboard_overviews = mbor.getOverviewsByMbItemIdType(motherboard_item.id, MotherboardOverview.TYPE_LINK_SUPPORT)
@@ -55,8 +51,7 @@ def start_parser_motherboard_support(mbir, mbor, mbtr, mbsr):
         added = mbsr.add_many_new(motherboard_supports)
         print("gigabyte support:", motherboard_item.link, counts, "added:", added)
         if counts.get(MotherboardSupport.TYPE_CPU):
-            utils.cache.set_json_cache(key_motherboard_support,
-                                       {"link": support_page, "pid": motherboard_item.orig_id, "counts": counts})
+            utils.support_marker.mark_done(motherboard_item, mbsr.db)
         else:
             # not marked as done: the next run tries this board again
             print("motherboard_support_result is empty:", motherboard_item.link)

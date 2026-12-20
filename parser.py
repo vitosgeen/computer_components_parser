@@ -161,9 +161,7 @@ def start_parser(manufacture, db):
     normalize_stored_sockets(db, manufacture.upper())
     fix_conflicting_sockets(db, mbtr, manufacture.upper())
     add_missing_sockets(mbir, mbtr, manufacture.upper())
-    # cpus / memories / storage_devices and their links to motherboards, for the export;
-    # rebuilt from the support rows of all manufacturers, so one run keeps the whole set consistent
-    utils.support_entities.build_support_entities(db)
+    # cpus / memories / storage_devices and their links are built in the shared database, by the sync (utils/db_sync.py)
 
 
 def add_motherboards_filters(motherboards_filters, mbfr):
@@ -348,11 +346,7 @@ def add_motherboards_techspecs(motherboards_techspecs, mbtr):
             mbtr.add(motherboard_techspec)
 
 def add_motherboards_support(motherboards_support, mbsr):
-    for motherboard_support in motherboards_support:
-        # check if motherboard support exists in db by mb_item_id and type
-        motherboard_support_loaded = mbsr.getSupportsByMbItemIdTypeData(motherboard_support.mb_item_id, motherboard_support.type, motherboard_support.data)
-        if motherboard_support_loaded is None:
-            mbsr.add(motherboard_support)
+    mbsr.add_many_new(motherboards_support)
 
 def get_motherboard_overviews_by_type(mbor, manufacture, type):
     return mbor.getAllByType(type, manufacture)

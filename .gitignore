@@ -4,6 +4,10 @@ __pycache__
 cache/
 .env
 # local data: scraped SQLite database and debug screenshots
-database.db
+*.db
 *.db-journal
+*.db-wal
+*.db-shm
+*.db.lock
+*.db.part*
 *.png

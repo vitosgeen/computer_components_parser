@@ -11,13 +11,12 @@ from models.motherboard_overview import MotherboardOverview
 from models.motherboard_techspec import MotherboardTechSpec
 from models.motherboard_support import MotherboardSupport
 import utils
-import utils.cache
+import utils.support_marker
 import utils.download
 import utils.swebdriver
 import utils.utils
 
 # const prefix for cache key
-CACHE_PREFIX = "support_motherboard_item_"
 
 sleep_time_random = random.randint(7, 10)
 
@@ -48,14 +47,8 @@ def start_parser_motherboard_support(mbir, mbor, mbtr, mbsr):
             continue
         if "H510TI-S05" in motherboard_item.link:
             continue
-        key_motherboard_support = CACHE_PREFIX + str(motherboard_item.id)
-        # check if cache exists
-        json_cache = utils.cache.get_json_cache(key_motherboard_support)
-        json_cache_is_valid = utils.cache.check_cache_size_is_valid(key_motherboard_support)
-        if json_cache_is_valid is False:
-            print("cache is not valid: ", key_motherboard_support)
-        if json_cache is not None and json_cache_is_valid:
-            print("cache exists: ", key_motherboard_support)
+        if utils.support_marker.is_done(motherboard_item, mbsr.db):
+            print("support is already collected:", motherboard_item.link)
             continue
         
         # get motherboard_overview by mb_item_id and type link_support
@@ -79,9 +72,8 @@ def start_parser_motherboard_support(mbir, mbor, mbtr, mbsr):
                 motherboard_support_result_rows.append(motherboard_support_row)
 
             mbsr.add_motherboards_support(motherboard_support)
-            # set json cache
         if len(motherboard_support_result_rows) > 0:
-            utils.cache.set_json_cache(key_motherboard_support, motherboard_support_result_rows)
+            utils.support_marker.mark_done(motherboard_item, mbsr.db)
         else:
             # not marked as done: the next run tries this board again
             print("motherboard_support_result is empty:", motherboard_item.link)

@@ -75,11 +75,7 @@ class MotherboardSupportRepository:
         return supports
     
     def add_motherboards_support(self, motherboards_support):
-        for motherboard_support in motherboards_support:
-            # check if motherboard support exists in db by mb_item_id and type
-            motherboard_support_loaded = self.getSupportsByMbItemIdTypeData(motherboard_support.mb_item_id, motherboard_support.type, motherboard_support.data)
-            if motherboard_support_loaded is None:
-                self.add(motherboard_support)
+        self.add_many_new(motherboards_support)
 
     def add_many_new(self, motherboards_support):
         # rows not stored yet (same board, type and data), written in one transaction; returns how many were added

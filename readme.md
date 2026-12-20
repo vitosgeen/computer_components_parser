@@ -21,6 +21,21 @@ This project is designed to parse and extract information about computer compone
 2. Install dependencies.
 3. Run the parser on your data sources.
 
+## Collecting and syncing
+
+```
+make run ARGS=msi       # collect MSI into msi.db
+make sync ARGS=msi      # bring msi.db into database.db, the database the API serves
+make sync               # the same for every manufacturer that has a file
+```
+
+- Every manufacturer is collected into its own file, so different manufacturers can be collected
+  at the same time, each in its own terminal. Two or three at once is a sensible limit: each one runs Chrome.
+- A new file starts with what `database.db` already has for that manufacturer.
+- A sync is one transaction. Motherboards are matched by manufacturer and link and keep their `id` in
+  `database.db`. Rows that are gone from the manufacturer's file are removed, but a list that is
+  empty in the file never erases a stored one, and motherboards are never deleted.
+
 ## API Documentation
 
 When the API server is running, open `/docs` for interactive Swagger documentation.
@@ -51,7 +66,7 @@ motherboards it was validated on. Import these instead of parsing `motherboards_
 - `/cpus/{id}/compatible` shows the idea in one call: the CPU, its motherboards, and the memory and
   storage validated on those motherboards.
 
-The tables are rebuilt at the end of every parser run, or without crawling with `make build-entities`.
+The tables are rebuilt by every `make sync`, or without crawling with `make build-entities`.
 
 ## License
 

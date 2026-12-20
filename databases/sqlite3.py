@@ -9,10 +9,10 @@ class SQLite3:
     DB_NAME = 'database.db'
     
     # constructor
-    def __init__(self, db_name=DB_NAME):
+    def __init__(self, db_name=DB_NAME, timeout=60):
         self.db_name = db_name
-        # wait up to 60 s for a lock another process holds (a backup, the API, a second run) instead of failing after 5 s
-        self.conn = sqlite3.connect(self.db_name, check_same_thread=False, timeout=60)
+        # wait up to `timeout` seconds for a lock another process holds (a backup, the API, a second run) instead of failing after 5 s
+        self.conn = sqlite3.connect(self.db_name, check_same_thread=False, timeout=timeout)
         self.conn.row_factory = sqlite3.Row
         self.cursor = self.conn.cursor()
 
@@ -193,6 +193,17 @@ class SQLite3:
         for column in ['modules', 'module_gb', 'total_gb']:
             if column not in columns:
                 self.cursor.execute(f'ALTER TABLE memories ADD COLUMN {column} INTEGER')
+
+    # readers (the API, a sync reading a manufacturer's file) do not block the writer and the other way round;
+    # the mode is stored in the file, so it is switched once
+    def use_wal(self):
+        try:
+            self.conn.execute('PRAGMA journal_mode = WAL')
+            # give the disk space back after a big transaction
+            self.conn.execute('PRAGMA journal_size_limit = 67108864')
+        except sqlite3.OperationalError as e:
+            # the file is in use in the old mode; everything works in it too, only with waiting
+            print('use_wal: not switched now:', e)
 
     # close connection
     def close(self):

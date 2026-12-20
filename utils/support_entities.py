@@ -25,9 +25,10 @@ NOT_STORAGE_TYPES = {"controller cards", "raid controller card"}
 
 
 def build_support_entities(db):
-    supports = db.cursor.execute(
+    # read row by row (millions of rows), on a cursor of its own
+    supports = db.conn.cursor().execute(
         'SELECT s.id, s.mb_item_id, s.type, s.data, i.category FROM motherboard_supports s '
-        'JOIN motherboard_items i ON i.id = s.mb_item_id ORDER BY s.id').fetchall()
+        'JOIN motherboard_items i ON i.id = s.mb_item_id ORDER BY s.id')
     board_sockets = {board: socket_name(text) for board, text in first_value_by_board(db, 'cpu_socket').items()}
     board_memory_types = memory_types_by_board(db)
 
