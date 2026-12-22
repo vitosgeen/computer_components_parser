@@ -237,3 +237,14 @@ def absolute_url(src, page_url):
     if re.match(r"^[a-z][a-z0-9+.-]*:", src, re.I):
         return src
     return urljoin(page_url or "", src)
+
+
+def text_lines(element):
+    """The text with its line breaks: a <br>, a paragraph or a list item starts a line, <sup> and <span> do not."""
+    for br in element.find_all('br'):
+        br.replace_with('\n')
+    for block in element.find_all(['p', 'div', 'li']):
+        block.insert_before('\n')
+        block.append('\n')
+    lines = (' '.join(line.replace('\u200b', '').split()) for line in element.get_text().split('\n'))
+    return '\n'.join(line for line in lines if line)

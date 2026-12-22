@@ -364,6 +364,13 @@ def browser_fetch(url, page_url, method="GET", body=None, is_valid=None, sleep_t
     return text
 
 
+def delete_cached_browser_answer(url, method="GET", body=None):
+    # same key as browser_fetch uses
+    path = f"./downloads/{hashlib.md5((method + ' ' + url + ' ' + (body or '')).encode()).hexdigest()}"
+    if os.path.exists(path):
+        os.remove(path)
+
+
 def browser_get_page(url, is_valid=None, wait=4):
     # a whole page opened in the shared browser, cached by URL like download_file_by_selenium_unvisible
     hash = hashlib.md5(url.encode()).hexdigest()

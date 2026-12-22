@@ -14,19 +14,23 @@ def fields_from_specs(specs):
     rows = {}
     for name, value in specs:
         rows.setdefault(name.strip().lower(), value)
-    card_size, radiator_size = card_and_radiator(rows.get('dimensions'))
+    # the names of the rows: ASUS, MSI, Gigabyte
+    row = lambda *names: next((rows[name] for name in names if name in rows), None)
+    card_size, radiator_size = card_and_radiator(row('dimensions', 'card dimension (mm)', 'card size'))
     length, width, thickness = dimensions(card_size)
-    memory_gb, memory_type = video_memory(rows.get('video memory'))
+    memory_gb, memory_type = video_memory(
+        row('video memory', 'memory') or f"{row('memory size') or ''} {row('memory type') or ''}")
     return {
-        'gpu': gpu_name(rows.get('graphic engine')),
+        'gpu': gpu_name(row('graphic engine', 'graphics processing unit', 'graphics processing')),
         'memory_gb': memory_gb,
         'memory_type': memory_type,
-        'bus': bus(rows.get('bus standard')),
+        'bus': bus(row('bus standard', 'interface', 'card bus')),
         'length_mm': length,
         'width_mm': width,
         'thickness_mm': thickness,
-        'radiator_mm': dimensions(radiator_size)[0],
+        'radiator_mm': watercooler_mm(radiator_size) or watercooler_mm(rows.get('radiator')),
         'slots': slots(rows.get('slot')),
+        'tdp_w': watts(row('power consumption', 'max power consumption')),
         'psu_w': watts(rows.get('recommended psu')),
         'power_connectors': power_connectors(rows.get('power connectors'), 'hidden-connector (btf)' in rows),
     }
@@ -36,6 +40,7 @@ def gpu_name(text):
     """"NVIDIA® GeForce RTX™ 3060 TI" -> "GeForce RTX 3060 Ti"; the same chip is always spelled the same way."""
     if not text:
         return None
+    text = re.sub(r'\(\d+ ?GB\)', ' ', text)
     text = re.sub(r'[®™\ufe0f]|\((?:R|TM)\)', ' ', text.split('\n')[0], flags=re.I)
     text = re.sub(r'^\s*(?:NVIDIA|AMD)\b', ' ', text, flags=re.I)
     text = re.sub(r'\b(RTX|GTX|GT|RX)(?=\d)', r'\1 ', text, flags=re.I)
@@ -73,13 +78,17 @@ def bus(text):
 def card_and_radiator(text):
     """A liquid cooled card states two sizes, "Card: 293 x 133 x 52 mm" and "Radiator: 272 x 121 x 54 mm"."""
     lines = (text or '').split('\n')
-    radiator = [line for line in lines if re.match(r'\s*radiator', line, re.I)]
+    radiator = [line for line in lines if re.match(r'\s*(?:radiator|cooler)\b', line, re.I)]
     return '\n'.join(line for line in lines if line not in radiator), '\n'.join(radiator)
 
 
 def dimensions(text):
     """(length, width, thickness) in millimetres. A size given in millimetres is preferred to one in centimetres
     or inches. The sides are sorted, because the pages do not keep one order."""
+    # Gigabyte: "L=304 W=126 H=50 mm", "H=40 L=267 W=111, Dual Slot"
+    named = dict(re.findall(r'\b([LWH])\s*=\s*(\d+(?:\.\d+)?)', text or ''))
+    if len(named) == 3:
+        text = f"{named['L']} x {named['W']} x {named['H']} mm"
     sizes = []
     for match in SIZE.finditer(text or ''):
         numbers = [float(match.group(group).replace(',', '.')) for group in (1, 3, 5)]
@@ -96,35 +105,48 @@ def dimensions(text):
     return None, None, None
 
 
+def watercooler_mm(text):
+    # the nominal size, "240 mm"; ASUS states the real length of the same radiator, 272
+    match = re.search(r'(\d{3})\s*mm', text or '', re.I)
+    return dimensions(text)[0] or (float(match.group(1)) if match else None)
+
+
 def slots(text):
     match = re.search(NUMBER, text or '')
     return float(match.group(1).replace(',', '.')) if match else None
 
 
 def watts(text):
-    """The largest of the stated powers: "750W / 850W" -> 850, "1,200W" -> 1200."""
-    powers = [int(power.replace(',', '')) for power in re.findall(r'(?<![\d,])(\d,\d{3}|\d{3,4})\s*W', text or '', re.I)]
+    """The largest of the stated powers: "115 W or 120 W" -> 120, "1,200W" -> 1200."""
+    powers = [int(power.replace(',', '')) for power in re.findall(r'(?<![\d,.])(\d,\d{3}|\d{2,4})(?:\.\d+)?\s*W(?:atts?)?\b', text or '', re.I)]
     return max(powers, default=None)
 
 
 def power_connectors(text, from_board=False):
-    """"2 x 8-pin, 1 x 6-pin" -> "2 x 8-pin + 1 x 6-pin"; "No" -> "none"; an unknown spelling is left as it is.
-    Alternatives are joined with "or". A card powered only by the motherboard has "GC-HPWR"; from_board: it has
-    that connector by another row of the page, where some of these cards say "No" here."""
+    """"2 x 8-pin, 1 x 6-pin", "6-pin x 1 / 8-pin x 2", "8 Pin*2, 6 Pin*1" -> "2 x 8-pin + 1 x 6-pin";
+    "No" -> "none"; an unknown spelling is left as it is. Alternatives are joined with "or".
+    A card powered only by the motherboard has "GC-HPWR"; from_board: it has that connector by another row
+    of the page, where some of these cards say "No" here."""
+    text = re.sub(r'\b12\s*(?:\+|V-)\s*(?:4|2x6)\b', '16', re.sub(r'\([^)]*\)', ' ', text or ''), flags=re.I)
     options = []
-    for option in re.split(r'\n|\bor\b|/(?!\s*a\b)', re.sub(r'\([^)]*\)', ' ', text or ''), flags=re.I):
-        option = ' '.join(option.split())
-        if not option:
-            continue
+    for option in re.split(r'\bor\b', text, flags=re.I):
         connectors = {}
-        for count, pins in re.findall(r'(?:(\d)\s*[x×*]\s*)?(\d{1,2})[ -]?pin', option, re.I):
-            connectors[int(pins)] = connectors.get(int(pins), 0) + int(count or 1)
+        # the same line twice is one connector (ASUS), different lines are all needed
+        for line in dict.fromkeys(option_connectors(line) for line in option.split('\n')):
+            for pins, count in line:
+                connectors[pins] = connectors.get(pins, 0) + count
+        option = ' '.join(option.split())
         if connectors:
             option = ' + '.join(f'{count} x {pins}-pin' for pins, count in sorted(connectors.items(), reverse=True))
         elif re.search(r'gold finger|high-power connector', option, re.I):
             option = BOARD_POWER
         elif re.fullmatch(r'(?:no|none|n/?a|not? required|-)\.?', option, re.I):
             option = BOARD_POWER if from_board else 'none'
-        if option not in options:
+        if option and option not in options:
             options.append(option)
     return ' or '.join(options) or None
+
+
+def option_connectors(line):
+    return tuple((int(pins), int(before or after or 1)) for before, pins, after in re.findall(
+        r'(?:(\d)\s*[x×*]\s*)?(\d{1,2})[ -]?pins?\b(?:\s*[x×*]\s*(\d)(?!\s*[x×*]))?', line, re.I))

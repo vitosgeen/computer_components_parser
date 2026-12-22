@@ -3,6 +3,7 @@ import random
 from bs4 import BeautifulSoup
 
 import utils.download
+import utils.utils
 
 # (row, its title, its value) on www.asus.com and on rog.asus.com
 LAYOUTS = [
@@ -35,20 +36,9 @@ def parse_techspec(content):
             title, value = row.select_one(title_selector), row.select_one(value_selector)
             if title is None or value is None:
                 continue  # the row with the picture, the model row
-            name, text = title.get_text(' ', strip=True), value_text(value)
+            name, text = title.get_text(' ', strip=True), utils.utils.text_lines(value)
             if name and text:
                 specs.append((name, text))
         if specs:
             return specs
     return []
-
-
-def value_text(element):
-    """The text with its line breaks: a <br>, a paragraph or a list item starts a line, <sup> and <span> do not."""
-    for br in element.find_all('br'):
-        br.replace_with('\n')
-    for block in element.find_all(['p', 'div', 'li']):
-        block.insert_before('\n')
-        block.append('\n')
-    lines = (' '.join(line.replace('\u200b', '').split()) for line in element.get_text().split('\n'))
-    return '\n'.join(line for line in lines if line)

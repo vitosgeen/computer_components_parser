@@ -44,8 +44,9 @@ make run-videocards ARGS="asus --limit 5"   # a trial: five cards of each chip b
 ```
 
 `graphics_cards` has one row per card with the fields that matter for picking parts (length, slots, recommended
-power supply, power connectors); `graphics_card_specs` keeps the whole spec page. Only ASUS so far, and the
-cards are not brought into `database.db` yet.
+power supply, power connectors); `graphics_card_specs` keeps the whole spec page. ASUS, MSI and Gigabyte are
+supported, each has its own file and they can be collected at the same time. The cards are not brought into
+`database.db` yet.
 
 ## API Documentation
 

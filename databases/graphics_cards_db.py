@@ -3,7 +3,7 @@
 import databases.sqlite3
 
 FIELDS = ['orig_id', 'name', 'model', 'brand', 'gpu', 'memory_gb', 'memory_type', 'bus', 'length_mm', 'width_mm',
-          'thickness_mm', 'radiator_mm', 'slots', 'psu_w', 'power_connectors', 'image']
+          'thickness_mm', 'radiator_mm', 'slots', 'tdp_w', 'psu_w', 'power_connectors', 'image']
 
 
 def graphics_cards_db_path(manufacturer):
@@ -33,8 +33,9 @@ class GraphicsCardsDB:
                 length_mm REAL,                 -- the longest side
                 width_mm REAL,                  -- from the slot to the edge of the card
                 thickness_mm REAL,
-                radiator_mm REAL,               -- length of the radiator of a liquid cooled card
+                radiator_mm REAL,               -- radiator of a liquid cooled card: its length (272) or its nominal size (240)
                 slots REAL,                     -- slots taken, 2.5
+                tdp_w INTEGER,                  -- power the card draws (MSI)
                 psu_w INTEGER,                  -- power supply the manufacturer recommends
                 power_connectors TEXT,          -- "1 x 16-pin", "2 x 8-pin + 1 x 6-pin", "none",
                                                 -- "GC-HPWR" (from the motherboard only); NULL: not stated
@@ -52,6 +53,10 @@ class GraphicsCardsDB:
                 PRIMARY KEY (graphics_card_id, position)
             );
         ''')
+        # columns added after a file was first created
+        columns = [row['name'] for row in self.conn.execute('PRAGMA table_info(graphics_cards)')]
+        if 'tdp_w' not in columns:
+            self.conn.execute('ALTER TABLE graphics_cards ADD COLUMN tdp_w INTEGER')
         self.conn.commit()
 
     def save(self, card, specs):
