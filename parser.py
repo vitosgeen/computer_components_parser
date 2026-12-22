@@ -120,18 +120,12 @@ def start_parser(manufacture, db):
         motherboards_support = parsers.gigabyte.motherboard_support.start_parser_motherboard_support(mbir, mbor, mbtr, mbsr)
         add_motherboards_support(motherboards_support, mbsr)
     elif manufacture.lower() == models.manufacturer.Manufacturer().ASROCK.lower():
-        # start asrock parser for motherboards list
         motherboards = parsers.asrock.motherboard_list.start_parser_moterboard_list()
         add_motherboards(motherboards, mbir)
-        # start asrock parser for motherboards overview pages
-        motherboards_overviews = parsers.asrock.motherboard_page.start_parser_motherboard_pages(mbir)   
-        add_motherboards_overviews(motherboards_overviews, mbor)
-        # start asrock parser for motherboards techspec pages
-        motherboards_techspecs = parsers.asrock.motherboard_techspec.start_parser_motherboard_techspec(mbir, mbor)
-        add_motherboards_techspecs(motherboards_techspecs, mbtr)
-        # start asrock parser for motherboards support pages
-        motherboards_support = parsers.asrock.motherboard_support.start_parser_motherboard_support(mbir, mbor, mbtr, mbsr)
-        add_motherboards_support(motherboards_support, mbsr)
+        add_motherboards_overviews(parsers.asrock.motherboard_page.start_parser_motherboard_pages(mbir), mbor)
+        # the specs are on the same page, it is in the cache by now
+        add_motherboards_techspecs(parsers.asrock.motherboard_techspec.start_parser_motherboard_techspec(mbir), mbtr)
+        parsers.asrock.motherboard_support.start_parser_motherboard_support(mbir, mbsr)
 
     elif manufacture.lower() == models.manufacturer.Manufacturer().BIOSTAR.lower():
         motherboards = parsers.biostar.motherboard_list.start_parser_moterboard_list()

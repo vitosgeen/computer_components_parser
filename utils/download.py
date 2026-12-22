@@ -163,6 +163,8 @@ def download_file_by_selenium_unvisible(url, is_valid=None):
     
     return read_file(f'./downloads/{hash}')
 
+last_status = None  # HTTP status of the last request of download_file, None when there was no answer
+
 def download_file(url, type='get', data_post=None, headers=None, sleep_time=0, verify=None):
     #get hash of url
     hash = hashlib.md5(url.encode()).hexdigest()
@@ -189,6 +191,8 @@ def download_file(url, type='get', data_post=None, headers=None, sleep_time=0, v
         time.sleep(sleep_time)
 
     # download file with a few attempts
+    global last_status
+    last_status = None
     response = None
     for attempt in range(3):
         try:
@@ -210,6 +214,8 @@ def download_file(url, type='get', data_post=None, headers=None, sleep_time=0, v
             time.sleep(5 * (attempt + 1))
             continue
         break
+
+    last_status = response.status_code if response is not None else None
 
     # never cache a failed or empty response, otherwise later runs would reuse it
     if response is None:
