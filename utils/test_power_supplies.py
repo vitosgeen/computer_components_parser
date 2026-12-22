@@ -83,7 +83,7 @@ class TestLists(unittest.TestCase):
             self.assertEqual(asus.power_supply_list(1), products[1:2])
 
     def test_msi(self):
-        product, = msi.parse_list([{'id': 1, 'title': 'MAG A850GL PCIE5', 'link': 'MAG-A850GL-PCIE5', 'picture': ''}])
+        product, = msi.parse_list([{'id': 1, 'title': 'MAG A850GL PCIE5', 'link': 'MAG-A850GL-PCIE5', 'picture': ''}], msi.PRODUCT_URL)
         self.assertEqual((product['link'], product['image']), ('https://www.msi.com/Power-Supply/MAG-A850GL-PCIE5', None))
 
 

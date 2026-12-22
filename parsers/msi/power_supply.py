@@ -7,14 +7,14 @@ PRODUCT_URL = "https://www.msi.com/Power-Supply/{link}"
 
 
 def power_supply_list(limit=None):
-    return product_list("power-supply", START_PAGE, parse_list)[:limit]
+    return product_list("power-supply", START_PAGE, lambda items: parse_list(items, PRODUCT_URL))[:limit]
 
 
-def parse_list(items):
+def parse_list(items, product_url):
     return [{
         "manufacturer": Manufacturer.MSI,
         "orig_id": str(item["id"]),
-        "link": PRODUCT_URL.format(link=item["link"]),
+        "link": product_url.format(link=item["link"]),
         "name": utils.utils.clean_html_text(item["title"]),
         "model": item["link"],
         "image": item.get("picture") or None,

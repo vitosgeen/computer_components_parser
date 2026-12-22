@@ -59,6 +59,17 @@ make run-powersupplies ARGS="asus --limit 5"   # a trial: the first five
 `power_supply_specs` keeps the whole spec page. An empty field means that the page does not state it. ASUS, MSI and
 Gigabyte are supported and can be collected at the same time.
 
+### Cases
+
+```
+make run-cases ARGS=asus               # collect into asus-cases.db
+make run-cases ARGS="asus --limit 5"   # a trial: the first five
+```
+
+`cases` has one row per case (motherboards that fit, the longest graphics card and power supply, the highest CPU
+cooler, radiators); `case_specs` keeps the whole spec page. Where a page gives several limits, the smallest one is
+kept. ASUS, MSI and Gigabyte are supported and can be collected at the same time.
+
 ## API Documentation
 
 When the API server is running, open `/docs` for interactive Swagger documentation.

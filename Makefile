@@ -26,6 +26,10 @@ run-videocards:
 run-powersupplies:
 	@$(or $(wildcard $(MAIN_VENV_PYTHON)),python) power_supplies.py -m $(or ${ARGS},asus)
 
+# cases of a manufacturer, collected into asus-cases.db: make run-cases ARGS=asus
+run-cases:
+	@$(or $(wildcard $(MAIN_VENV_PYTHON)),python) cases.py -m $(or ${ARGS},asus)
+
 # parser manufacture for all
 run-all:
 	@echo "Running the parser"
