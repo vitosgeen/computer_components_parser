@@ -1,3 +1,5 @@
+MAIN_VENV_PYTHON = $(shell dirname "$$(git rev-parse --path-format=absolute --git-common-dir)")/venv/bin/python
+
 # activate virtual environment
 activate-venv:
 	@echo "Activating virtual environment"
@@ -13,6 +15,12 @@ run:
 # make sync ARGS=asus for one manufacturer, make sync for every one that has a file
 sync:
 	python sync.py $(if ${ARGS},-m ${ARGS})
+
+# graphics cards of a manufacturer, collected into asus-graphics-cards.db: make run-videocards ARGS=asus
+# a trial with five cards of each chip brand: make run-videocards ARGS="asus --limit 5"
+# (uses venv of the main folder, so it works from a git worktree and without activating venv)
+run-videocards:
+	@$(or $(wildcard $(MAIN_VENV_PYTHON)),python) graphics_cards.py -m $(or ${ARGS},asus)
 
 # parser manufacture for all
 run-all:

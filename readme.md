@@ -36,6 +36,17 @@ make sync               # the same for every manufacturer that has a file
   `database.db`. Rows that are gone from the manufacturer's file are removed, but a list that is
   empty in the file never erases a stored one, and motherboards are never deleted.
 
+### Graphics cards
+
+```
+make run-videocards ARGS=asus               # collect into asus-graphics-cards.db
+make run-videocards ARGS="asus --limit 5"   # a trial: five cards of each chip brand
+```
+
+`graphics_cards` has one row per card with the fields that matter for picking parts (length, slots, recommended
+power supply, power connectors); `graphics_card_specs` keeps the whole spec page. Only ASUS so far, and the
+cards are not brought into `database.db` yet.
+
 ## API Documentation
 
 When the API server is running, open `/docs` for interactive Swagger documentation.
