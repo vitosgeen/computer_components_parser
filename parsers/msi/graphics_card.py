@@ -9,27 +9,32 @@ from models.manufacturer import Manufacturer
 
 # plain requests are refused; the site's own page may send them, see utils.download.browser_fetch
 START_PAGE = "https://www.msi.com/Graphics-Cards"
-LIST_URL = "https://www.msi.com/api/v1/product/getProductList?product_line=vga&page_size=100&sort=default&page_number={page}"
+LIST_URL = "https://www.msi.com/api/v1/product/getProductList?product_line={line}&page_size=100&sort=default&page_number={page}"
 CARD_URL = "https://www.msi.com/Graphics-Card/{link}"
 NOT_FOR_A_PC = re.compile(r'\bCMP\b|\bMINER\b')  # mining cards, they have no video outputs
 
 
 def graphics_card_list(limit=None):
-    cards = {}
+    return first_of_each_brand(product_list("vga", START_PAGE, parse_list), limit)
+
+
+def product_list(line, start_page, parse):
+    """Every product of the MSI product line; parse: function(items of a page) -> products."""
+    products = {}
     page = 1
     while True:
-        url = LIST_URL.format(page=page)
-        utils.download.delete_cached_browser_answer(url)  # asked anew in every run, or new cards would never be found
-        content = utils.download.browser_fetch(url, START_PAGE, is_valid=is_list)
+        url = LIST_URL.format(line=line, page=page)
+        utils.download.delete_cached_browser_answer(url)  # asked anew in every run, or new products would never be found
+        content = utils.download.browser_fetch(url, start_page, is_valid=is_list)
         if content is None:
-            raise RuntimeError(f"page {page} of MSI cards was not loaded, run again")
-        known = len(cards)
-        for card in parse_list(json.loads(content)["result"]["getProductList"]):
-            cards.setdefault(card["link"], card)
-        if len(cards) == known:
+            raise RuntimeError(f"page {page} of MSI {line} was not loaded, run again")
+        known = len(products)
+        for product in parse(json.loads(content)["result"]["getProductList"]):
+            products.setdefault(product["link"], product)
+        if len(products) == known:
             break
         page += 1
-    return first_of_each_brand(list(cards.values()), limit)
+    return list(products.values())
 
 
 def is_list(content):

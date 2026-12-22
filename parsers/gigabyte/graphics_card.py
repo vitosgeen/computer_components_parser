@@ -10,31 +10,37 @@ from parsers.msi.graphics_card import first_of_each_brand, load_techspec
 # the requests are refused unless a gigabyte.com page sends them, see utils.download.browser_fetch
 START_PAGE = "https://www.gigabyte.com/Graphics-Card"
 LIST_URL = "https://www.gigabyte.com/Ajax/Product/GetConsumerListPageInfo"
-LIST_BODY = "ClassKey=3&PageNumber={page}&PageSize={size}"  # ClassKey 3: graphics cards
+LIST_BODY = "ClassKey={class_key}&PageNumber={page}&PageSize={size}"
+CLASS_KEY = 3  # graphics cards
 PAGE_SIZE = 500
 # graphics cards in a case of their own (GAMING BOX, AI BOX) and mining cards without video outputs
 NOT_FOR_A_PC = re.compile(r'\b(?:GAMING|AI) BOX\b|\bCMP\b', re.I)
 
 
 def graphics_card_list(limit=None):
-    cards = {}
+    return first_of_each_brand(product_list(CLASS_KEY, START_PAGE), limit)
+
+
+def product_list(class_key, start_page):
+    """Every product of the section of the site; class_key: the number the list page of the section asks with."""
+    products = {}
     page = 1
     while True:
-        body = LIST_BODY.format(page=page, size=PAGE_SIZE)
+        body = LIST_BODY.format(class_key=class_key, page=page, size=PAGE_SIZE)
         utils.download.delete_cached_browser_answer(LIST_URL, "POST", body)
         # a page past the last one has no products; the first one always has them
-        content = utils.download.browser_fetch(LIST_URL, START_PAGE, method="POST", body=body,
+        content = utils.download.browser_fetch(LIST_URL, start_page, method="POST", body=body,
                                                is_valid=lambda text: page > 1 or "product_list_box" in text)
         if content is None:
-            raise RuntimeError(f"page {page} of Gigabyte cards was not loaded, run again")
+            raise RuntimeError(f"page {page} of {start_page} was not loaded, run again")
         boxes = BeautifulSoup(content, "html.parser").select("div.product_list_box")
-        known = len(cards)
-        for card in parse_list(boxes):
-            cards.setdefault(card["link"], card)
-        if len(boxes) < PAGE_SIZE or len(cards) == known:
+        known = len(products)
+        for product in parse_list(boxes):
+            products.setdefault(product["link"], product)
+        if len(boxes) < PAGE_SIZE or len(products) == known:
             break
         page += 1
-    return first_of_each_brand(list(cards.values()), limit)
+    return list(products.values())
 
 
 def parse_list(boxes):

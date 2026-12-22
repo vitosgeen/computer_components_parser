@@ -22,6 +22,10 @@ sync:
 run-videocards:
 	@$(or $(wildcard $(MAIN_VENV_PYTHON)),python) graphics_cards.py -m $(or ${ARGS},asus)
 
+# power supplies of a manufacturer, collected into asus-power-supplies.db: make run-powersupplies ARGS=asus
+run-powersupplies:
+	@$(or $(wildcard $(MAIN_VENV_PYTHON)),python) power_supplies.py -m $(or ${ARGS},asus)
+
 # parser manufacture for all
 run-all:
 	@echo "Running the parser"

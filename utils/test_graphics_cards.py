@@ -103,7 +103,7 @@ class TestAsus(unittest.TestCase):
         item = {"ProductID": 7, "ProductURL": "https://www.asus.com/a/", "Name": "<h2>ASUS Dual GeForce RTX™️ 5060\u00a08GB</h2>",
                 "PDWebPath": "DUAL-RTX5060-8G", "ImageList": [{"ImageURL": ["https://img/gain/1/w185", "https://img/gain/2/w185"]}]}
         content = json.dumps({"Result": {"ProductList": [item, {**item, "ImageList": []}]}})
-        first, second = graphics_card_list.parse_list(content, "NVIDIA")
+        first, second = graphics_card_list.parse_list(content)
         self.assertEqual((first["name"], first["model"], first["image"]), ("ASUS Dual GeForce RTX™ 5060 8GB", "DUAL-RTX5060-8G", "https://img/gain/1/"))
         self.assertIsNone(second["image"])
 

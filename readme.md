@@ -48,6 +48,17 @@ power supply, power connectors); `graphics_card_specs` keeps the whole spec page
 supported, each has its own file and they can be collected at the same time. The cards are not brought into
 `database.db` yet.
 
+### Power supplies
+
+```
+make run-powersupplies ARGS=asus               # collect into asus-power-supplies.db
+make run-powersupplies ARGS="asus --limit 5"   # a trial: the first five
+```
+
+`power_supplies` has one row per power supply (power, form factor, length, 80 PLUS, how many connectors of each kind);
+`power_supply_specs` keeps the whole spec page. An empty field means that the page does not state it. ASUS, MSI and
+Gigabyte are supported and can be collected at the same time.
+
 ## API Documentation
 
 When the API server is running, open `/docs` for interactive Swagger documentation.

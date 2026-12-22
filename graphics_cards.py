@@ -11,6 +11,7 @@ import parsers.msi.graphics_card
 from databases.graphics_cards_db import GraphicsCardsDB, graphics_cards_db_path
 from models.manufacturer import Manufacturer
 from main import single_run
+from utils.collect_parts import collect_parts
 from utils.graphics_card_specs import fields_from_specs
 
 # manufacturer: (the list of cards, the rows of a card's spec page)
@@ -28,26 +29,8 @@ def collect(manufacturer, limit=None):
     card_list, card_techspec = PARSERS[manufacturer]
     db = GraphicsCardsDB(graphics_cards_db_path(manufacturer))
     try:
-        cards = card_list(limit)
-        without_specs = []
-        failed_in_a_row = 0
-        for number, card in enumerate(cards, 1):
-            print(f"{number}/{len(cards)} {card['name']}")
-            specs = card_techspec(card['link'])
-            if specs:
-                card.update({field: value for field, value in fields_from_specs(specs).items() if value is not None})
-                failed_in_a_row = 0
-            else:
-                without_specs.append(card['link'])
-                failed_in_a_row += 1
-                if failed_in_a_row == FAILED_IN_A_ROW.get(manufacturer):
-                    sys.exit(f'Error: {failed_in_a_row} pages in a row were not loaded, the site may be refusing requests. '
-                             'Run again later, the loaded pages are kept')
-            db.save(card, specs)  # card by card, a stopped run keeps what it has
-        print(f"{manufacturer}: {len(cards)} graphics cards, {len(without_specs)} without a spec page")
-        for link in without_specs:
-            print('  no spec page:', link)
-        return len(cards)
+        return collect_parts(manufacturer, 'graphics cards', card_list(limit), card_techspec, fields_from_specs, db,
+                             stop_after=FAILED_IN_A_ROW.get(manufacturer))
     finally:
         db.close()
 
