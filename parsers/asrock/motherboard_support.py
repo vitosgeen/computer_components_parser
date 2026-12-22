@@ -1,284 +1,197 @@
 import json
-import random
-from time import sleep
+import re
+from urllib.parse import urljoin
+
 from bs4 import BeautifulSoup
-from lxml import html
-from selenium.webdriver.common.by import By
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
 
 from models.manufacturer import Manufacturer
-from models.motherboard_overview import MotherboardOverview
-from models.motherboard_techspec import MotherboardTechSpec
 from models.motherboard_support import MotherboardSupport
-import utils
+from parsers.asrock.site import encode_url, get, get_board_page, get_json, is_blocked, is_missing, list_url, site_url
 import utils.support_marker
-import utils.download
-import utils.swebdriver
 
-# const prefix for cache key
+# The JSON lists are one flat array of values; the columns are in the script of the site (/mb/product.js).
+# "Note" is the last value of a CPU row, the site prints it next to the socket ("AM4*").
+AMD_CPU = ["Socket", "Family", "Model", "Power", "Core", "Frequency"]
+INTEL_CPU = ["Socket", "Family", "Number", "Core", "Frequency"]
+CPU_COLUMNS = [
+    (("FM1", "FM2", "FM2+", "AM1", "AM4", "TR4"), AMD_CPU + ["Cache", "CPU Rev.", "Validated BIOS"]),
+    (("AM5",), AMD_CPU + ["L2 Cache", "L3 Cache", "CPU Rev.", "Validated BIOS"]),
+    (("sTRX4", "sWRX8", "sTR5", "TR5"), AMD_CPU + ["Cache", "Validated BIOS"]),
+    (("AM3+", "AM3", "AM2+", "AM2"), AMD_CPU + ["FSB", "L2 Cache", "L3 Cache", "CPU Rev.", "Validated BIOS"]),
+    (("939", "754", "462"), ["Socket", "Family", "Model", "Frequency", "FSB", "Cache", "CPU Rev.", "Validated BIOS"]),
+    (("1150",), ["Socket", "Family", "Model", "Core", "Frequency", "Cache", "Power", "Validated BIOS"]),
+    (("478",), INTEL_CPU + ["FSB", "Cache", "Validated BIOS"]),
+    (("2066", "1200", "1151", "2011-3", "4677", "1851", "1700"), INTEL_CPU + ["Cache", "Power", "Validated BIOS"]),
+    (("FP6",), ["Socket", "Family", "Number", "Power", "Core", "Frequency", "Validated BIOS"]),
+]
+OTHER_CPU_COLUMNS = INTEL_CPU + ["FSB", "Cache", "Power", "Validated BIOS"]
+# the memory lists of a board are files next to its page, one per CPU family; the page names them. For boards whose page
+# is behind the bot check (site.py) the names most other boards of the socket have are tried on the main site, until
+# the first one that is not there: many requests for missing files bring the bot check to the main site as well
+MEMORY_PAGES = {
+    "AM4": ["VM", "RN", "MS", "CEZ"],
+    "AM5": ["GNR", "RAP", "PHX"],
+    "1700": ["ADL", "RPL"],
+    "1851": ["ARL", "ARLK"],
+}
+M2_COLUMNS = ["Vender", "Size", "Interface", "Length", "Part No."]
 
-def start_parser_motherboard_support(mbir, mbor, mbtr, mbsr):
-    # get all asrock motherboard items from db
-    motherboard_items = mbir.getAllMotherboardsByManufacturer(Manufacturer().ASROCK)
-    motherboard_support_result = []
-    it_was = False
-    for motherboard_item in motherboard_items:
-        # it's for speed up parsing and testing and debugging and development only.
-        # remove this line in production
-        print("motherboard_item.link: ", motherboard_item.link)
-        # if motherboard_item.link == "https://www.asrock.com/mb/AMD/B650 LiveMixer/index.asp":
-        #     it_was = True
-        # if not it_was:
-        #     continue
-        # remove this line in production
-        # start parse asus motherboard page
+
+def start_parser_motherboard_support(mbir, mbsr):
+    # stored board by board, so nothing is returned for the caller to store again
+    for motherboard_item in mbir.getAllMotherboardsByManufacturer(Manufacturer().ASROCK):
         if utils.support_marker.is_done(motherboard_item, mbsr.db):
             print("support is already collected:", motherboard_item.link)
             continue
-        
-        # get motherboard_overview by mb_item_id and type link_support
-        motherboard_overviews = mbor.getOverviewsByMbItemIdType(motherboard_item.id, MotherboardOverview.TYPE_LINK_SUPPORT)
-        if motherboard_overviews is None:
-            continue
-
-        for motherboard_overview in motherboard_overviews:
-            # start parse asrock motherboard techspec page
-            motherboard_support = start_parser_motherboard_support_page(motherboard_overview)
-            if motherboard_support is None:
-                continue
-            for motherboard_support_row in motherboard_support:
-                motherboard_support_row.mb_item_id = motherboard_item.id
-                motherboard_support_result.append(motherboard_support_row)
-
-            mbsr.add_motherboards_support(motherboard_support)
+        if is_blocked(site_url):
+            break
+        lists = {
+            MotherboardSupport.TYPE_CPU: get_cpu_list(motherboard_item.title),
+            MotherboardSupport.TYPE_DEVICE: get_storage_list(motherboard_item.title),
+            MotherboardSupport.TYPE_MEMORY: get_memory_lists(motherboard_item),
+        }
+        rows = [(type, json.dumps(row)) for type, list in lists.items() for row in list or []]
+        added = mbsr.add_many_new([MotherboardSupport(id=None, mb_item_id=motherboard_item.id, type=type, data=data)
+                                   for type, data in dict.fromkeys(rows)])
+        print("asrock support:", motherboard_item.title, {type: "not read" if list is None else len(list) for type, list in lists.items()},
+              "added:", added)
+        # otherwise the next run tries this board again
+        if None not in lists.values():
             utils.support_marker.mark_done(motherboard_item, mbsr.db)
-    return motherboard_support_result
 
-def start_parser_motherboard_support_page(motherboard_overview):
-    if motherboard_overview.type != MotherboardOverview.TYPE_LINK_SUPPORT:
-        print("start_parser_motherboard_support_page: not a support link", motherboard_overview.text)
-        return
-    # if motherboard_overview.text doesn't have /spec/ in it, return
-    if "http" not in motherboard_overview.text:
-        print("start_parser_motherboard_support_page: is bad link", motherboard_overview.text)
-        return
-    
-    print("start_parser_motherboard_support_page: ", motherboard_overview.text)
-    
-    # parse content from support page
-    print("start_parser_motherboard_support_page: is usual link", motherboard_overview.text)
-    mb = []
-    mb += parse_motherboard_support_page(motherboard_overview)
-    return mb
 
-def parse_motherboard_support_page(motherboard_overview):
-    motherboard_supports = []
-    
-    link = motherboard_overview.text
-    driver = utils.swebdriver.create_driver()
-    driver.get(link)
+# every get_* below: rows as {column: text}, [] when the site has no such list, None when it could not be read
 
-    menu_elements = driver.find_elements(By.CSS_SELECTOR, '#sSupport input.Buttons')
-    for menu_element in menu_elements:
-        print("menu_element type of variable: ", type(menu_element))
-        if menu_element is None:
+def get_cpu_list(model):
+    answer = get_json(list_url("CPU", model), lambda answer: isinstance(answer, dict) and is_list_answer(answer))
+    return None if answer is None else parse_cpu_list(answer)
+
+
+def is_list_answer(answer):
+    return isinstance(answer.get("contents"), list) if answer.get("status") == "ok" else "not found" in str(answer.get("message")).lower()
+
+
+def parse_cpu_list(answer):
+    if answer.get("status") != "ok":
+        return []
+    columns = next((columns for sockets, columns in CPU_COLUMNS if answer.get("socket") in sockets), OTHER_CPU_COLUMNS)
+    if answer.get("bootable") == 1:
+        columns = columns + ["Bootable since BIOS"]
+    rows = split_rows(answer["contents"], columns + ["Note"])
+    for row in rows or []:
+        row["Socket"] += row.pop("Note")
+    return rows
+
+
+def get_storage_list(model):
+    answer = get_json(list_url("Storage", model), lambda answer: isinstance(answer, list) and len(answer) > 1 and all(isinstance(part, dict) for part in answer)
+                      and all(is_list_answer(part) for part in answer[1:]))
+    return None if answer is None else parse_storage_list(answer)
+
+
+def parse_storage_list(answer):
+    """[{"model", "status"}, {"type": "PCIe SSD", "status": "na"}, {"type": "Blazing M.2", "status": "ok", "contents": [...]}, ...]"""
+    result = []
+    for number, part in enumerate(answer):
+        if number == 0 or part.get("status") != "ok":
             continue
-        
-        try:
-            menu_element_text = menu_element.get_attribute("value")
-            print("menu_element: ", menu_element_text.lower())
-        except:
-            print("menu_element: None || Error")
-            continue
+        columns = {1: ["Vender", "Size", "Interface", "Part No."], 2: ["Vender", "Size", "Part No."],
+                   9: ["Vender", "Size", "Interface", "Part No."]}.get(number, M2_COLUMNS)
+        rows = split_rows(part["contents"], columns)
+        if rows is None:
+            return None
+        result += rows
+    return result
 
-        # retrieve the content of the tab and check if it contains "cpu" or "Memory"
-        if "cpu" in menu_element_text.lower():
-            # get value of menu_element
-            menu_element_value = menu_element.get_attribute("value")
-            menu_element_script = 'document.querySelector("#sSupport input[value=\\"' + menu_element_value + '\\"]").click()'
-            print("menu_element_script: ", menu_element_script)
-            driver.execute_script(menu_element_script)
 
-            sleep(10)
+def split_rows(values, columns):
+    if len(values) % len(columns):
+        print("Error: asrock support list does not fit the columns:", columns, values[:len(columns) + 1])
+        return None
+    values = [clean(value) for value in values]
+    return [dict(zip(columns, values[i:i + len(columns)])) for i in range(0, len(values), len(columns))]
 
-            selector_table_header = 'div#CPU.Support table thead tr th'
-            table_header_elements = driver.find_elements(By.CSS_SELECTOR, selector_table_header)
-            table_header = []
-            for table_header_element in table_header_elements:
-                # clean the text and trim it
-                header_text = table_header_element.text.replace("\n", " ")
-                header_text = header_text.strip()
-                table_header.append(header_text)
 
-            selector_table_body = 'div#CPU.Support table tbody tr'
-            table_body_rows = driver.find_elements(By.CSS_SELECTOR, selector_table_body)
-            data_rows = []
-            for table_body_row in table_body_rows:
-                data_cells = {}
-                table_body_columns = table_body_row.find_elements(By.CSS_SELECTOR, 'td')
-                for i in range(len(table_body_columns)):
-                    data_cells[table_header[i]] = table_body_columns[i].text
+def clean(value):
+    value = "" if value is None else str(value)
+    if "<" in value or "&" in value:
+        value = BeautifulSoup(f"<p>{value}</p>".replace("<br>", " ").replace("<br/>", " ").replace("<br />", " "), "html.parser").get_text()
+    return " ".join(value.split())
 
-                data_rows.append(data_cells)
-        elif "memory" in menu_element_text.lower():
-            # get value of menu_element
-            menu_element_value = menu_element.get_attribute("value")
-            menu_element_script = 'document.querySelector("#sSupport input[value=\\"' + menu_element_value + '\\"]").click()'
-            print("menu_element_script: ", menu_element_script)
-            driver.execute_script(menu_element_script)
-            sleep(10)
-            # if page has #SelectMemory dropdown, select the each option and get the data
-            selector_select_memory = 'select#SelectMemory option'
-            # select_memory_elements = driver.find_elements(By.CSS_SELECTOR, selector_select_memory)
-            try :
-                select_memory_elements = WebDriverWait(driver, 10).until(EC.presence_of_all_elements_located((By.CSS_SELECTOR, selector_select_memory)))
-            except:
-                print("select_memory_elements: None")
-                processor_memory_selector = 'div#Memory h3'
-                processor_memory_element = driver.find_element(By.CSS_SELECTOR, processor_memory_selector)
-                processor_memory_text = processor_memory_element.text
-                print("processor_memory_text: ", processor_memory_text)
 
-                selector_table_header = 'div#Memory table thead tr th'
-                table_header_elements = driver.find_elements(By.CSS_SELECTOR, selector_table_header)
-                table_header = []
-                for table_header_element in table_header_elements:
-                    # table_header_element has label , so need value of label
-                    thead_element_html = table_header_element.get_attribute("outerHTML")
-                    label_element = None
-                    if "label" in thead_element_html:
-                        label_element = table_header_element.find_element(By.CSS_SELECTOR, 'label')
-                    if label_element is not None:
-                        header_text = label_element.text.replace("\n", " ")
-                    else:
-                        header_text = table_header_element.text.replace("\n", " ")
+def get_memory_lists(motherboard_item):
+    """All memory lists of the board: newer boards have one for every CPU family."""
+    url, soup = get_board_page(motherboard_item.link)
+    known = soup is not None
+    if known:
+        pages = parse_memory_pages(str(soup))
+    elif url.startswith(site_url):
+        return None
+    else:
+        url = motherboard_item.link
+        # boards without such files have the list in the database of the site; asked first, it is one request
+        rows = get_memory_json(motherboard_item.title)
+        if rows is None or rows:
+            return rows
+        pages = [f"Memory-{name}.asp" for name in MEMORY_PAGES.get(board_socket(motherboard_item), [])]
+    result = []
+    for page in pages:
+        page = encode_url(urljoin(url, page))
+        content = get(page, lambda text: "<table" in text)
+        if content is None and not known and is_missing(page):
+            break
+        rows = parse_memory_list(BeautifulSoup(content, "html.parser")) if content is not None else None
+        if rows is None:
+            print("Error: asrock memory list not read:", page)
+            return None
+        result += rows
+    return result or (get_memory_json(motherboard_item.title) if known else [])
 
-                    # clean the text and trim it
-                    header_text = header_text.strip()
-                    table_header.append(header_text)
-                    
-                selector_table_body = 'div#Memory.Support table tbody tr'
-                table_body_rows = driver.find_elements(By.CSS_SELECTOR, selector_table_body)
-                data_rows = []
-                for table_body_row in table_body_rows:
-                    data_cells = {}
-                    table_body_columns = table_body_row.find_elements(By.CSS_SELECTOR, 'td')
-                    if len(table_body_columns) == 0:
-                        continue
-                    # print("table_body_columns: ", len(table_body_columns))
-                    # print("table_header: ", len(table_header))
-                    for i in range(len(table_body_columns)):
-                        # if table_header[i] doesn't exist set it to empty string
-                        if i >= len(table_header):
-                            table_header.append("")
-                        data_cells[table_header[i]] = table_body_columns[i].text
 
-                    data_cells["notice"] = processor_memory_text
-                    data_rows.append(data_cells)
+def board_socket(motherboard_item):
+    """The list of boards keeps it in the description: "Z890 Taichi1851 (ATX)"."""
+    return (motherboard_item.description or "").removeprefix(motherboard_item.title).split(" (")[0]
+
+
+def get_memory_json(model):
+    answer = get_json(list_url("Memory", model), lambda answer: isinstance(answer, dict) and is_list_answer(answer))
+    return None if answer is None else parse_memory_json(answer)
+
+
+def parse_memory_json(answer):
+    if answer.get("status") != "ok":
+        return []
+    rows = split_rows(answer["contents"], ["Type", "RAM Speed", "Size", "", "Module", "Chip", "Chip Part No", "SS/DS", "DIMM Socket Support",
+                                           "Dual Channel", "Triple Channel", "Quad Channel", "OC", "Note"])
+    for row in rows or []:
+        row["OC"] = "v" if row["OC"] == "True" else ""
+        # the number of modules ("2/4"); lists of old boards have a mark for a single channel here
+        count = row["DIMM Socket Support"]
+        row["DIMM Socket Support"] = count.replace("/", ",") if re.fullmatch(r"\d(/\d)*", count) else ""
+        row["notice"] = "Memory QVL"
+    return rows
+
+
+def parse_memory_pages(page):
+    """The script of the board page names them: $('#Memory').load('Memory-ADL.asp')"""
+    return list(dict.fromkeys(re.findall(r"""\$\(['"]#Memory['"]\)\.load\(['"]([^'"]+)['"]""", page)))
+
+
+def parse_memory_list(soup):
+    title = soup.select_one("h3")
+    notice = clean(title.decode_contents()) if title else ""
+    result = []
+    for table in soup.select("table"):
+        # the vendor column has a filter instead of a title
+        columns = ["" if cell.select_one("select") else clean(cell.decode_contents()) for cell in table.select("thead th")]
+        for row in table.select("tbody tr"):
+            cells = [clean(cell.decode_contents()) for cell in row.find_all("td", recursive=False)]
+            if not any(cells):
                 continue
-            
-            # order the select_memory_elements reverse
-            select_memory_elements.reverse()
-            for select_memory_element in select_memory_elements:
-                if select_memory_element is None:
-                    continue
-                # try to catch exception if select_memory_element.get_attribute("value") is None
-                try:
-                    select_memory_element_value = select_memory_element.get_attribute("value")
-                except:
-                    continue
-                select_memory_element.click()
-                sleep(10)
-                processor_memory_selector = 'div#Memory h3'
-                processor_memory_element = driver.find_element(By.CSS_SELECTOR, processor_memory_selector)
-                processor_memory_text = processor_memory_element.text
-                print("processor_memory_text: ", processor_memory_text)
-
-                selector_table_header = 'div#Memory table thead tr th'
-                table_header_elements = driver.find_elements(By.CSS_SELECTOR, selector_table_header)
-                table_header = []
-                for table_header_element in table_header_elements:
-                    # table_header_element has label , so need value of label
-                    thead_element_html = table_header_element.get_attribute("outerHTML")
-                    label_element = None
-                    if "label" in thead_element_html:
-                        label_element = table_header_element.find_element(By.CSS_SELECTOR, 'label')
-                    if label_element is not None:
-                        header_text = label_element.text.replace("\n", " ")
-                    else:
-                        header_text = table_header_element.text.replace("\n", " ")
-
-                    # clean the text and trim it
-                    header_text = header_text.strip()
-                    table_header.append(header_text)
-                    
-                selector_table_body = 'div#Memory.Support table tbody tr'
-                table_body_rows = driver.find_elements(By.CSS_SELECTOR, selector_table_body)
-                data_rows = []
-                for table_body_row in table_body_rows:
-                    data_cells = {}
-                    table_body_columns = table_body_row.find_elements(By.CSS_SELECTOR, 'td')
-                    if len(table_body_columns) == 0:
-                        continue
-                    # print("table_body_columns: ", len(table_body_columns))
-                    # print("table_header: ", len(table_header))
-                    for i in range(len(table_body_columns)):
-                        # if table_header[i] doesn't exist set it to empty string
-                        if i >= len(table_header):
-                            table_header.append("")
-                        data_cells[table_header[i]] = table_body_columns[i].text
-
-                    data_cells["notice"] = processor_memory_text
-                    data_rows.append(data_cells)
-                        
-        elif "storage" in menu_element_text.lower():
-            # get value of menu_element
-            menu_element_value = menu_element.get_attribute("value")
-            menu_element_script = 'document.querySelector("#sSupport input[value=\\"' + menu_element_value + '\\"]").click()'
-            print("menu_element_script: ", menu_element_script)
-            driver.execute_script(menu_element_script)
-            # menu_element.click()
-            sleep(10)
-
-            selector_table_header = 'div#Storage.Support table thead tr th'
-            table_header_elements = driver.find_elements(By.CSS_SELECTOR, selector_table_header)
-            table_header = []
-            for table_header_element in table_header_elements:
-                # clean the text and trim it
-                header_text = table_header_element.text.replace("\n", " ")
-                header_text = header_text.strip()
-                table_header.append(header_text)
-
-            selector_table_body = 'div#Storage.Support table tbody tr'
-            table_body_rows = driver.find_elements(By.CSS_SELECTOR, selector_table_body)
-            data_rows = []
-            for table_body_row in table_body_rows:
-                data_cells = {}
-                table_body_columns = table_body_row.find_elements(By.CSS_SELECTOR, 'td')
-                for i in range(len(table_body_columns)):
-                    data_cells[table_header[i]] = table_body_columns[i].text
-
-                data_rows.append(data_cells)
-                        
-        if MotherboardSupport.TYPE_CPU in menu_element_text.lower():
-            motherboard_supports += make_motherboard_support_from_data_rows(data_rows, MotherboardSupport.TYPE_CPU, motherboard_overview)
-        elif MotherboardSupport.TYPE_MEMORY in menu_element_text.lower():
-            motherboard_supports += make_motherboard_support_from_data_rows(data_rows, MotherboardSupport.TYPE_MEMORY, motherboard_overview)
-        elif "storage" in menu_element_text.lower():
-            motherboard_supports += make_motherboard_support_from_data_rows(data_rows, MotherboardSupport.TYPE_DEVICE, motherboard_overview)
-            
-    driver.quit()
-    return motherboard_supports
-
-def make_motherboard_support_from_data_rows(data_rows, type, motherboard_overview):
-    motherboard_supports = []
-    for data_row in data_rows:
-        motherboard_support = MotherboardSupport(
-            id=None,
-            mb_item_id=motherboard_overview.mb_item_id,
-            type=type,
-            data=json.dumps(data_row)
-        )
-        motherboard_supports.append(motherboard_support)
-    return motherboard_supports
+            while len(cells) > len(columns) and not cells[-1]:
+                cells.pop()  # some lists have an empty cell too many
+            if len(cells) != len(columns):
+                print("Error: asrock memory row does not fit the columns:", columns, cells)
+                return None
+            result.append({**dict(zip(columns, cells)), "notice": notice})
+    return result

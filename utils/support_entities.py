@@ -619,7 +619,8 @@ def storage_from_row(data):
         if (clean_text(data.get("Device Type")) or '').lower() in NOT_STORAGE_TYPES:
             return None
     vendor, model = clean_text(vendor), clean_text(model)
-    if not vendor or not model:
+    # ASRock once had two lists with the values moved: the length (2280) as the vendor
+    if not vendor or not model or re.fullmatch(r'22\d{2,3}', vendor):
         return None
     return {"key": f"{vendor.upper()}|{model.upper()}", "vendor": vendor, "model": model,
             "type": type, "interface": interface, "size": size}
