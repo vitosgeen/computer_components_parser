@@ -30,7 +30,7 @@ def collect(manufacturer, limit=None):
     db = GraphicsCardsDB(graphics_cards_db_path(manufacturer))
     try:
         return collect_parts(manufacturer, 'graphics cards', card_list(limit), card_techspec, fields_from_specs, db,
-                             stop_after=FAILED_IN_A_ROW.get(manufacturer))
+                             stop_after=FAILED_IN_A_ROW.get(manufacturer), try_again=True)
     finally:
         db.close()
 

@@ -33,19 +33,23 @@ def fields_from_specs(specs):
         'motherboards': motherboards(row('motherboard support', 'motherboard form factor support', 'm/b type') or form),
         'max_gpu_mm': limit_mm(row('maximum gpu length') or limits.get('gpu length') or limits.get('vga length')),
         'max_cooler_mm': limit_mm(row('maximum cpu cooler height') or limits.get('cpu height')),
-        'max_psu_mm': limit_mm(max_psu),
+        # MSI has it in the other row on some pages: "ATX, 160 mm or up to 200 mm (without 3.5\" HDD tray)"
+        'max_psu_mm': limit_mm(max_psu or psu),
         'psu_form_factor': psu_form_factor(psu or max_psu),
         'radiators': None if sizes is None else ', '.join(f'{place} {sizes[place]}' for place in PLACES if place in sizes) or 'none',
         'max_radiator_mm': None if sizes is None else max(sizes.values(), default=0),
         'expansion_slots': expansion_slots(rows.get('expansion slots')),
         'bays_35': bays_35(rows),
-        'size_mm': size_mm(row('dimensions', 'dimensions (dxwxh)')),
+        'size_mm': size_mm(row('dimensions', 'dimensions (dxwxh)', 'dimensions w/o feet/protrusions/screws (dxwxh)')),
     }
 
 
 def case_type(text):
-    match = re.search(r'\b(full|mid|mini|micro|super)[ -]?tower|\btest bench', text or '', re.I)
-    return match.group(0).replace('-', ' ').title() if match else None
+    # "Mid-Tower", "Mid-Size", "Micro- ATX Tower"
+    match = re.search(r'\b(full|mid|mini|micro|super)[ -]*(?:(?:ATX[ -]*)?tower|size)\b', text or '', re.I)
+    if match:
+        return match.group(1).title() + ' Tower'
+    return 'Test Bench' if re.search(r'\btest bench', text or '', re.I) else None
 
 
 def motherboards(text):

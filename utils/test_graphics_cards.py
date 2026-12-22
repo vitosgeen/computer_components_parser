@@ -39,6 +39,9 @@ class TestSpecs(unittest.TestCase):
             ('L=264.9  W=120.58 H=40.41 mm', (264.9, 120.6, 40.4)),
             ('385 × 151 × 80 mm\n15.16 × 5.94 × 3.15 inch', (385, 151, 80)),
             ('31.8 x 14 x 5.7 mm\n12.5 x 5.5 x 2.2 inch', (317.5, 139.7, 55.9)),  # centimetres called millimetres
+            ('21.5 " x 12.1 " x 4.4 " Inch\n8.5 x 4.8 x1.7 Centimeter', (215, 121, 44)),  # the units swapped
+            ('318 x 140 x 57 inch\n31.8 x 14 x 5.7 cm', (318, 140, 57)),
+            ('278(L)*115(W)*52(H)mm', (278, 115, 52)),
             ('30 x 12 x 5', (None, None, None)),
             ('', (None, None, None)),
             (None, (None, None, None)),
@@ -67,6 +70,8 @@ class TestSpecs(unittest.TestCase):
             ('RX 7900XTX', 'Radeon RX 7900 XTX'),
             ('GeForce RTX™ 4060 Ti (16GB)', 'GeForce RTX 4060 Ti'),
             ('Radeon RX570', 'Radeon RX 570'),
+            ('NVIDIA® GeForce RTX™ 4080 16GB', 'GeForce RTX 4080'), ('NVIDIA® GeForce RTX™ 3060Ti GDDR6X', 'GeForce RTX 3060 Ti'),
+            ('NVIDIA® GeForce RTX™ RTX 3060', 'GeForce RTX 3060'),
             ('NVIDIA® RTX™ 6000 Ada Generation', 'RTX 6000 Ada Generation'),
             ('AMD Radeon(tm) RX7800 XT', 'Radeon RX 7800 XT'),
             (None, None),
@@ -83,6 +88,11 @@ class TestSpecs(unittest.TestCase):
         self.assertEqual([specs.watts(text) for text in ['1200W+', '550 W', '1,000W', '750W / 850W', '75.25 W', '650W (7950 without OC)', 'No', None]],
                          [1200, 550, 1000, 850, 75, 650, None, None])
         self.assertEqual([specs.slots(text) for text in ['2.56 Slot', '3 slots', None]], [2.56, 3.0, None])
+
+    def test_bare_numbers_of_old_msi_pages(self):
+        fields = specs.fields_from_specs([('Memory Size', '2048'), ('Memory Type', 'DDR3'), ('Power consumption', '23'), ('Recommended PSU', '300')])
+        self.assertEqual([fields[name] for name in ['memory_gb', 'memory_type', 'tdp_w', 'psu_w']], [2, 'DDR3', 23, 300])
+        self.assertIsNone(specs.fields_from_specs([('Memory Size', '16')])['memory_gb'])
 
     def test_power_connectors(self):
         for text, expected in [('1 x 16-pin', '1 x 16-pin'), ('1 x 6-pin, 2 x 8-pin', '2 x 8-pin + 1 x 6-pin'), ('8-pin + 8 pin', '2 x 8-pin'),

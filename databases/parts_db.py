@@ -59,5 +59,22 @@ class PartsDB:
         self.conn.commit()
         return part_id
 
+    def recompute(self, fields_from_specs):
+        """Read the fields again from the stored spec pages, after the reading was corrected. As in save(), a
+        field that the stored page does not state keeps its value: an earlier version of the page may have had it.
+        Returns [(name, field, old value, new value)]."""
+        changes = []
+        for part in self.conn.execute(f'SELECT * FROM {self.TABLE}').fetchall():
+            specs = [tuple(row) for row in self.conn.execute(
+                f'SELECT name, value FROM {self.SPECS_TABLE} WHERE {self.SPECS_KEY} = ? ORDER BY position', (part['id'],))]
+            if not specs:
+                continue
+            for field, value in fields_from_specs(specs).items():
+                if value is not None and value != part[field]:
+                    changes.append((part['name'], field, part[field], value))
+                    self.conn.execute(f'UPDATE {self.TABLE} SET {field} = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', (value, part['id']))
+        self.conn.commit()
+        return changes
+
     def close(self):
         self.db.close()

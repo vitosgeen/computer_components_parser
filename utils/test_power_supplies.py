@@ -62,6 +62,9 @@ class TestSpecs(unittest.TestCase):
              (2, 600, 7, 2, 8, 4)),
             ('PCI-e 6+2 Pin x 1 : 600mm*1\nSATA : 500mm+120mm+120mm*1\nPeripheral : 500mm*1', (0, None, 1, 0, None, None)),
             ('PCI-E 12V-2x6 x 1\n12VHPWR (600W) x 1\nEPS12V 4+4-pin x 2', (2, 600, 0, 2, 0, 0)),
+            ('CPU & EPS 4+4 Pin x 2\n4-pin Peripheral & Floppy x 4', (0, None, 0, 2, 0, 4)),
+            ('PCI-e 6+2 Pin x 4, SATA x 6\nSATA x 3 + Peripheral x1 : 500mm', (0, None, 4, 0, 9, 1)),
+            ('PCI-E 16-pin x 1 (both PSU & component side, PCI-E 8-pin x 2)', (1, None, 0, 0, 0, 0)),
             ('', (None,) * 6),
         ]:
             self.assertEqual(counts(text), expected, text)
@@ -104,6 +107,17 @@ class TestCollect(unittest.TestCase):
             stored = [tuple(row) for row in db.conn.execute('SELECT name, watts FROM power_supplies')]
             db.close()
         self.assertEqual((asked, stored), (['A', 'B', 'A', 'B'], [('A', 650), ('B', None)]))
+
+    def test_recompute(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = PowerSuppliesDB(os.path.join(folder, 'a.db'))
+            part = {'manufacturer': 'MSI', 'name': 'A', 'link': 'a', 'watts': 1, 'efficiency': 'Gold'}
+            db.save(part, [('Power Watt', '650W')])
+            self.assertEqual(db.recompute(specs.fields_from_specs), [('A', 'watts', 1, 650)])
+            self.assertEqual(db.recompute(specs.fields_from_specs), [])
+            stored = tuple(db.conn.execute('SELECT watts, efficiency FROM power_supplies').fetchone())
+            db.close()
+        self.assertEqual(stored, (650, 'Gold'))
 
     def test_second_round_stops_when_the_site_refuses(self):
         products = [{'manufacturer': 'MSI', 'name': str(number), 'link': number} for number in range(24)]

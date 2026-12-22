@@ -70,6 +70,9 @@ make run-cases ARGS="asus --limit 5"   # a trial: the first five
 cooler, radiators); `case_specs` keeps the whole spec page. Where a page gives several limits, the smallest one is
 kept. ASUS, MSI and Gigabyte are supported and can be collected at the same time.
 
+After a change in `utils/*_specs.py`, `make recompute-parts` reads the fields of the collected graphics cards, power
+supplies and cases again from their stored spec pages, without loading anything.
+
 ## API Documentation
 
 When the API server is running, open `/docs` for interactive Swagger documentation.

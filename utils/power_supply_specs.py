@@ -84,14 +84,15 @@ def modular(text):
 
 def connectors(lines):
     """How many connectors of each kind the lines state: "PCI-E 16-pin x 1 (12V-2x6)", "PCIE 8/6-pin*4",
-    "PCI-e 6+2 Pin x 6 : 650mm+150mm*2, 750mm*2", "SATA x 3 + 4 Pin Peripheral x 1 : 500mm", "2 x PCIe 5 (12+4 pin) / 600W"."""
+    "PCI-e 6+2 Pin x 6 : 650mm+150mm*2, 750mm*2", "SATA x 3 + 4 Pin Peripheral x 1 : 500mm", "PCI-e 6+2 Pin x 4, SATA x 6",
+    "2 x PCIe 5 (12+4 pin) / 600W"."""
     counts = {'pcie_16pin': 0, 'pcie_8pin': 0, 'cpu_connectors': 0, 'sata': 0, 'molex': 0}
     powers = []
     unknown = set()
     found = False
     for line in lines:
         line = line.split(':')[0]  # the lengths of the cables are after it
-        for part in re.split(r'[+&]\s*(?=4[ -]?pin\s+[a-z]{3})', line, flags=re.I):
+        for part in re.split(r'(?<=\d)\s*[+&,]\s*(?=(?:4[ -]?pin\s+)?[a-z]{3})(?![^(]*\))', line, flags=re.I):
             kind = connector_kind(part)
             text = re.sub(r'\([^)]*\)|12V-?2x6', ' ', part, flags=re.I)  # the "x6" is not a count
             count = re.match(r'\s*(\d+)\s*[x×*]\s', text) or re.search(r'[x×*]\s*(\d+)', text)

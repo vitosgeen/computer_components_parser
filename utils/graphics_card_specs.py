@@ -19,7 +19,7 @@ def fields_from_specs(specs):
     card_size, radiator_size = card_and_radiator(row('dimensions', 'card dimension (mm)', 'card size'))
     length, width, thickness = dimensions(card_size)
     memory_gb, memory_type = video_memory(
-        row('video memory', 'memory') or f"{row('memory size') or ''} {row('memory type') or ''}")
+        row('video memory', 'memory') or f"{with_unit(row('memory size'), 'MB')} {row('memory type') or ''}")
     return {
         'gpu': gpu_name(row('graphic engine', 'graphics processing unit', 'graphics processing')),
         'memory_gb': memory_gb,
@@ -36,15 +36,22 @@ def fields_from_specs(specs):
     }
 
 
+def with_unit(text, unit):
+    """Old MSI pages have bare numbers: "2048" (MB), "300" (W)."""
+    text = (text or '').strip()
+    return f'{text} {unit}' if re.fullmatch(r'\d{3,4}' if unit == 'MB' else r'\d{2,4}', text) else text
+
+
 def gpu_name(text):
     """"NVIDIA® GeForce RTX™ 3060 TI" -> "GeForce RTX 3060 Ti"; the same chip is always spelled the same way."""
     if not text:
         return None
-    text = re.sub(r'\(\d+ ?GB\)', ' ', text)
+    text = re.sub(r'\(\d+ ?GB\)|\b\d+ ?GB\b|\bGDDR\d\w*', ' ', text)  # the memory is not a part of the name
     text = re.sub(r'[®™\ufe0f]|\((?:R|TM)\)', ' ', text.split('\n')[0], flags=re.I)
     text = re.sub(r'^\s*(?:NVIDIA|AMD)\b', ' ', text, flags=re.I)
     text = re.sub(r'\b(RTX|GTX|GT|RX)(?=\d)', r'\1 ', text, flags=re.I)
     text = re.sub(r'(?<=\d)(?=(?:Ti|XTX?|SUPER|GRE)\b)', ' ', text, flags=re.I)
+    text = re.sub(r'\b(RTX|GTX|RX)(?:\s+\1)+\b', r'\1', text, flags=re.I)  # "GeForce RTX RTX 3060"
     words = {'geforce': 'GeForce', 'radeon': 'Radeon', 'ti': 'Ti', 'super': 'SUPER'}
     words.update({word.lower(): word for word in ['RTX', 'GTX', 'GT', 'RX', 'XT', 'XTX', 'GRE', 'PRO']})
     text = ' '.join(words.get(word.lower(), word) for word in text.split())
@@ -85,6 +92,7 @@ def card_and_radiator(text):
 def dimensions(text):
     """(length, width, thickness) in millimetres. A size given in millimetres is preferred to one in centimetres
     or inches. The sides are sorted, because the pages do not keep one order."""
+    text = re.sub(r'\([LWH]\)', ' ', text or '')  # "278(L)*115(W)*52(H)mm"
     # Gigabyte: "L=304 W=126 H=50 mm", "H=40 L=267 W=111, Dual Slot"
     named = dict(re.findall(r'\b([LWH])\s*=\s*(\d+(?:\.\d+)?)', text or ''))
     if len(named) == 3:
@@ -97,6 +105,11 @@ def dimensions(text):
         scale = next((scale for name, scale in UNITS if unit.startswith(name)), 1) if unit or max(numbers) > 100 else None
         if scale:
             sizes.append((scale, numbers))
+    # the same size in inches has the smaller numbers; otherwise the page has the two units the wrong way round
+    inches = next((numbers for scale, numbers in sizes if scale == 25.4), None)
+    centimetres = next((numbers for scale, numbers in sizes if scale == 10), None)
+    if inches and centimetres and 2 < max(inches) / max(centimetres) < 3:
+        sizes = [size for size in sizes if size[0] == 1] + [(10, inches), (25.4, centimetres)]
     # a graphics card is 10 to 60 cm long; a size outside is a typing error, another unit may be right
     for scale, numbers in sorted(sizes, key=lambda size: size[0]):
         sides = sorted((round(number * scale, 1) for number in numbers), reverse=True)
@@ -118,7 +131,7 @@ def slots(text):
 
 def watts(text):
     """The largest of the stated powers: "115 W or 120 W" -> 120, "1,200W" -> 1200."""
-    powers = [int(power.replace(',', '')) for power in re.findall(r'(?<![\d,.])(\d,\d{3}|\d{2,4})(?:\.\d+)?\s*W(?:atts?)?\b', text or '', re.I)]
+    powers = [int(power.replace(',', '')) for power in re.findall(r'(?<![\d,.])(\d,\d{3}|\d{2,4})(?:\.\d+)?\s*W(?:atts?)?\b', with_unit(text, 'W'), re.I)]
     return max(powers, default=None)
 
 

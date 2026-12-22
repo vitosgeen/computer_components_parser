@@ -72,6 +72,14 @@ class TestSpecs(unittest.TestCase):
         self.assertEqual([fields[name] for name in ['case_type', 'max_cooler_mm', 'max_gpu_mm', 'max_psu_mm', 'psu_form_factor', 'radiators', 'max_radiator_mm']],
                          ['Mid Tower', 170, 400, 180, 'ATX', None, None])
 
+    def test_other_rows_of_msi(self):
+        for text, expected in [('Standard ATX, max up to 220mm (without 3.5\'\' HDD tray installed)', 220),
+                               ('ATX, 160 mm or up to 200 mm (without 3.5" HDD tray)', 160), ('ATX', None)]:
+            fields = specs.fields_from_specs([('Power Supply Support', text), ('Dimensions w/o Feet/Protrusions/Screws (DxWxH)', '420 x 225 x 485 mm')])
+            self.assertEqual((fields['max_psu_mm'], fields['psu_form_factor'], fields['size_mm']), (expected, 'ATX', '485 x 420 x 225'))
+        self.assertEqual([specs.case_type(text) for text in ['Micro- ATX Tower', 'Micro ATX-Tower', 'Mid-Size', 'Mid-Tower', 'Test Bench', 'ATX / Micro ATX']],
+                         ['Micro Tower', 'Micro Tower', 'Mid Tower', 'Mid Tower', 'Test Bench', None])
+
     def test_old_gigabyte_case(self):
         fields = specs.fields_from_specs([('Case Form Factor', 'ATX / Micro ATX')])
         self.assertEqual((fields['case_type'], fields['motherboards']), (None, 'ATX, Micro-ATX'))
