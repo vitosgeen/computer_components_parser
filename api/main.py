@@ -19,6 +19,7 @@ import routes.motherboard_routes
 import services
 import services.motherboard_service
 import services.entity_service
+import services.parts_service
 import routes.entity_routes
 import routes
 
@@ -55,6 +56,6 @@ if __name__ == '__main__':
 
     # init routes
     router = routes.motherboard_routes.MotherboardRoutes(app, motherboard_service, config)
-    routes.entity_routes.EntityRoutes(app, services.entity_service.EntityService(db), config)
+    routes.entity_routes.EntityRoutes(app, services.entity_service.EntityService(db), services.parts_service.PartsService(), config)
 
     router.app.run(debug=True)

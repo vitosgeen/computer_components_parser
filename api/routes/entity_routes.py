@@ -2,6 +2,7 @@ from flask import Response, jsonify, request
 from flask_jwt_extended import jwt_required, get_jwt_identity
 
 import services.entity_service
+import services.parts_service
 
 # URL -> table; the URLs use dashes, the tables underscores
 ENTITY_URLS = {'motherboard-list': 'motherboards', 'cpus': 'cpus', 'memories': 'memories', 'storage-devices': 'storage_devices'}
@@ -9,11 +10,13 @@ LINK_URLS = {'motherboard-cpu': 'motherboard_cpu', 'motherboard-memory': 'mother
              'motherboard-storage-device': 'motherboard_storage_device'}
 
 
-# routes for the part entities (cpus, memories, storage devices) and their links to motherboards
+# routes for the part entities (cpus, memories, storage devices) and their links to motherboards, and for the parts
+# without links: graphics cards, power supplies and cases
 class EntityRoutes:
-    def __init__(self, app, entity_service, config):
+    def __init__(self, app, entity_service, parts_service, config):
         self.app = app
         self.entity_service = entity_service
+        self.parts_service = parts_service
         self.config = config
         self.init_routes()
 
@@ -26,6 +29,13 @@ class EntityRoutes:
                 return Response('Invalid user', 401)
             table = ENTITY_URLS.get(name) or LINK_URLS[name]
             return jsonify(self.entity_service.page(table, request.args.get('limit'), request.args.get('offset')))
+
+        @self.app.route('/<any("graphics-cards", "power-supplies", cases):name>', methods=['GET'])
+        @jwt_required()
+        def parts_page(name):
+            if get_jwt_identity() != self.config.USER_LOGIN:
+                return Response('Invalid user', 401)
+            return jsonify(self.parts_service.page(name, request.args.get('limit'), request.args.get('offset')))
 
         @self.app.route('/cpus/<int:cpu_id>/compatible', methods=['GET'])
         @jwt_required()
@@ -54,12 +64,17 @@ def openapi_paths():
         'motherboard-cpu': 'Which CPU is validated on which motherboard (`mb_item_id` = motherboards_item.id), with the stepping and BIOS it was validated with.',
         'motherboard-memory': 'Which memory is validated on which motherboard, with the speed it ran at and the validated DIMM counts.',
         'motherboard-storage-device': 'Which storage device is validated on which motherboard.',
+        'graphics-cards': 'Graphics cards. `link` is the key; sizes are in mm, `psu_w` is the power supply the manufacturer recommends.',
+        'power-supplies': 'Power supplies. `link` is the key; a number of connectors is null if the page does not list them.',
+        'cases': 'Cases. `link` is the key; `max_*_mm` is the longest part that surely fits, null if it is not stated.',
     }
     schemas = {}
     paths = {}
-    for url, table in {**ENTITY_URLS, **LINK_URLS}.items():
-        columns = services.entity_service.ENTITY_TABLES.get(table) or services.entity_service.LINK_TABLES[table]
-        schema_name = ''.join(part.capitalize() for part in table.split('_'))
+    tables = {url: services.entity_service.ENTITY_TABLES.get(table) or services.entity_service.LINK_TABLES[table]
+              for url, table in {**ENTITY_URLS, **LINK_URLS}.items()}
+    tables.update({url: services.parts_service.columns(url) for url in services.parts_service.PARTS})
+    for url, columns in tables.items():
+        schema_name = ''.join(part.capitalize() for part in (ENTITY_URLS.get(url) or url).replace('_', '-').split('-'))
         schemas[schema_name] = {'type': 'object', 'properties': {column: {} for column in columns}}
         paths['/' + url] = {'get': {
             'summary': descriptions[url],

@@ -45,8 +45,8 @@ make run-videocards ARGS="asus --limit 5"   # a trial: five cards of each chip b
 
 `graphics_cards` has one row per card with the fields that matter for picking parts (length, slots, recommended
 power supply, power connectors); `graphics_card_specs` keeps the whole spec page. ASUS, MSI and Gigabyte are
-supported, each has its own file and they can be collected at the same time. The cards are not brought into
-`database.db` yet.
+supported, each has its own file and they can be collected at the same time. The cards are not copied into
+`database.db`; the API reads them from these files, as it does power supplies and cases.
 
 ### Power supplies
 
@@ -94,6 +94,9 @@ motherboards it was validated on. Import these instead of parsing `motherboards_
 | `motherboard_cpu` | `/motherboard-cpu` | CPU validated on a board, with stepping and BIOS |
 | `motherboard_memory` | `/motherboard-memory` | memory validated on a board, with the speed it ran at and DIMM counts |
 | `motherboard_storage_device` | `/motherboard-storage-device` | storage device validated on a board |
+| `graphics_cards` | `/graphics-cards` | a graphics card; `link` is the key, there is no `id` |
+| `power_supplies` | `/power-supplies` | a power supply, the same |
+| `cases` | `/cases` | a case, the same |
 
 - `mb_item_id` in the link tables is the motherboard `id` (`/motherboard-list`, same as `/motherboards`).
   `/motherboards` keeps returning the raw scraped data (overview, all techspec rows, support lists) for detail pages.
