@@ -46,7 +46,7 @@ make run-videocards ARGS="asus --limit 5"   # a trial: five cards of each chip b
 `graphics_cards` has one row per card with the fields that matter for picking parts (length, slots, recommended
 power supply, power connectors); `graphics_card_specs` keeps the whole spec page. ASUS, MSI and Gigabyte are
 supported, each has its own file and they can be collected at the same time. The cards are not copied into
-`database.db`; the API reads them from these files, as it does power supplies and cases.
+`database.db`; the API reads them from these files, as it does power supplies, cases and coolers.
 
 ### Power supplies
 
@@ -70,8 +70,19 @@ make run-cases ARGS="asus --limit 5"   # a trial: the first five
 cooler, radiators); `case_specs` keeps the whole spec page. Where a page gives several limits, the smallest one is
 kept. ASUS, MSI and Gigabyte are supported and can be collected at the same time.
 
+### CPU coolers
+
+```
+make run-coolers ARGS=asus               # collect into asus-coolers.db
+make run-coolers ARGS="asus --limit 5"   # a trial: the first five (MSI: of liquid and of air coolers)
+```
+
+`coolers` has one row per cooler (liquid or air, sockets, size of the radiator, height of an air cooler, fans, noise);
+`cooler_specs` keeps the whole spec page. Fans, thermal pastes and water blocks for custom loops are left out. ASUS,
+MSI and Gigabyte are supported and can be collected at the same time.
+
 After a change in `utils/*_specs.py`, `make recompute-parts` reads the fields of the collected graphics cards, power
-supplies and cases again from their stored spec pages, without loading anything.
+supplies, cases and coolers again from their stored spec pages, without loading anything.
 
 ## API Documentation
 
@@ -97,6 +108,7 @@ motherboards it was validated on. Import these instead of parsing `motherboards_
 | `graphics_cards` | `/graphics-cards` | a graphics card; `link` is the key, there is no `id` |
 | `power_supplies` | `/power-supplies` | a power supply, the same |
 | `cases` | `/cases` | a case, the same |
+| `coolers` | `/coolers` | a CPU cooler, the same |
 
 - `mb_item_id` in the link tables is the motherboard `id` (`/motherboard-list`, same as `/motherboards`).
   `/motherboards` keeps returning the raw scraped data (overview, all techspec rows, support lists) for detail pages.

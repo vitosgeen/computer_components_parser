@@ -11,7 +11,7 @@ LINK_URLS = {'motherboard-cpu': 'motherboard_cpu', 'motherboard-memory': 'mother
 
 
 # routes for the part entities (cpus, memories, storage devices) and their links to motherboards, and for the parts
-# without links: graphics cards, power supplies and cases
+# without links: graphics cards, power supplies, cases and coolers
 class EntityRoutes:
     def __init__(self, app, entity_service, parts_service, config):
         self.app = app
@@ -30,7 +30,7 @@ class EntityRoutes:
             table = ENTITY_URLS.get(name) or LINK_URLS[name]
             return jsonify(self.entity_service.page(table, request.args.get('limit'), request.args.get('offset')))
 
-        @self.app.route('/<any("graphics-cards", "power-supplies", cases):name>', methods=['GET'])
+        @self.app.route('/<any("graphics-cards", "power-supplies", cases, coolers):name>', methods=['GET'])
         @jwt_required()
         def parts_page(name):
             if get_jwt_identity() != self.config.USER_LOGIN:
@@ -67,6 +67,8 @@ def openapi_paths():
         'graphics-cards': 'Graphics cards. `link` is the key; sizes are in mm, `psu_w` is the power supply the manufacturer recommends.',
         'power-supplies': 'Power supplies. `link` is the key; a number of connectors is null if the page does not list them.',
         'cases': 'Cases. `link` is the key; `max_*_mm` is the longest part that surely fits, null if it is not stated.',
+        'coolers': 'CPU coolers. `link` is the key; `radiator_mm` is of a liquid cooler, `height_mm` of an air cooler. If `sockets` '
+                   'has none of a processor maker, it is not known whether its processors fit.',
     }
     schemas = {}
     paths = {}

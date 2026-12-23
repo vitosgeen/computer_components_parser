@@ -1,11 +1,13 @@
-# Read the fields of the collected graphics cards, power supplies and cases again from their stored spec pages,
+# Read the fields of the collected graphics cards, power supplies, cases and coolers again from their stored spec pages,
 # after utils/*_specs.py was changed. Nothing is loaded from the sites.
 import os
 
 import utils.case_specs
+import utils.cooler_specs
 import utils.graphics_card_specs
 import utils.power_supply_specs
 from databases.cases_db import CasesDB, cases_db_path
+from databases.coolers_db import CoolersDB, coolers_db_path
 from databases.graphics_cards_db import GraphicsCardsDB, graphics_cards_db_path
 from databases.power_supplies_db import PowerSuppliesDB, power_supplies_db_path
 from models.manufacturer import Manufacturer
@@ -14,6 +16,7 @@ KINDS = [
     (GraphicsCardsDB, graphics_cards_db_path, utils.graphics_card_specs.fields_from_specs),
     (PowerSuppliesDB, power_supplies_db_path, utils.power_supply_specs.fields_from_specs),
     (CasesDB, cases_db_path, utils.case_specs.fields_from_specs),
+    (CoolersDB, coolers_db_path, utils.cooler_specs.fields_from_specs),
 ]
 
 if __name__ == '__main__':

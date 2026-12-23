@@ -30,7 +30,11 @@ run-powersupplies:
 run-cases:
 	@$(or $(wildcard $(MAIN_VENV_PYTHON)),python) cases.py -m $(or ${ARGS},asus)
 
-# read the fields of graphics cards, power supplies and cases again from the stored spec pages (no crawling)
+# CPU coolers of a manufacturer, collected into asus-coolers.db: make run-coolers ARGS=asus
+run-coolers:
+	@$(or $(wildcard $(MAIN_VENV_PYTHON)),python) coolers.py -m $(or ${ARGS},asus)
+
+# read the fields of graphics cards, power supplies, cases and coolers again from the stored spec pages (no crawling)
 recompute-parts:
 	@$(or $(wildcard $(MAIN_VENV_PYTHON)),python) recompute_parts.py
 

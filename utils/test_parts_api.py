@@ -31,7 +31,7 @@ class TestPartsApi(unittest.TestCase):
 
     def test_openapi_has_the_parts(self):
         paths, schemas = openapi_paths()
-        self.assertTrue({'/graphics-cards', '/power-supplies', '/cases', '/cpus', '/motherboard-list'} <= set(paths))
+        self.assertTrue({'/graphics-cards', '/power-supplies', '/cases', '/coolers', '/cpus', '/motherboard-list'} <= set(paths))
         self.assertIn('max_gpu_mm', schemas['Cases']['properties'])
         self.assertTrue({'Motherboards', 'Cpus', 'StorageDevices', 'MotherboardCpu'} <= set(schemas))
 

@@ -1,10 +1,11 @@
-# service for the graphics cards, power supplies and cases, read from the files they are collected into
+# service for the graphics cards, power supplies, cases and coolers, read from the files they are collected into
 # (asus-graphics-cards.db ...): they have no links to motherboards, so they are not copied into database.db
 import os
 import sqlite3
 
 import services.entity_service
 from databases.cases_db import CasesDB, cases_db_path
+from databases.coolers_db import CoolersDB, coolers_db_path
 from databases.graphics_cards_db import GraphicsCardsDB, graphics_cards_db_path
 from databases.power_supplies_db import PowerSuppliesDB, power_supplies_db_path
 from models.manufacturer import Manufacturer
@@ -16,6 +17,7 @@ PARTS = {
     'graphics-cards': (GraphicsCardsDB, graphics_cards_db_path),
     'power-supplies': (PowerSuppliesDB, power_supplies_db_path),
     'cases': (CasesDB, cases_db_path),
+    'coolers': (CoolersDB, coolers_db_path),
 }
 
 

@@ -56,6 +56,9 @@ def parse_list(boxes):
         model = url.rstrip("/").rsplit("/", 1)[-1]
         compare = box.select_one("input.compareCheckBox")
         image = compare.get("product-img") if compare is not None else None
+        if compare is None:  # the coolers have no box to compare them, only a small photo, ".../Product/48544/png/300"
+            photo = box.select_one('img[data-src*="/png/"]')
+            image = re.sub(r"/png/\d+$", "", photo["data-src"]) if photo is not None else None
         cards.append({
             "manufacturer": Manufacturer.GIGABYTE,
             "orig_id": compare.get("product-num") if compare is not None else None,
